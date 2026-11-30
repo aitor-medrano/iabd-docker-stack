@@ -1,0 +1,18 @@
+# Finales de línea LF en todos los ficheros de texto, también al clonar en
+# Windows. Los scripts y ficheros de configuración se montan en contenedores
+# Linux: con CRLF, bash, Hadoop o Trino fallan con errores poco claros.
+* text=auto eol=lf
+
+# Datos de ejemplo: se guardan tal cual, sin convertir los finales de línea
+*.csv     -text
+*.parquet binary
+*.json    -text
+
+# Binarios
+*.png  binary
+*.jpg  binary
+*.svg  text eol=lf
+*.jar  binary
+*.zip  binary
+*.tar  binary
+*.gz   binary

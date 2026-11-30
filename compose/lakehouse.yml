@@ -1,0 +1,169 @@
+# =============================================================================
+# compose/lakehouse.yml — Catálogo Iceberg REST: Apache Polaris sobre MinIO
+#
+#   postgres-polaris   persistencia del catálogo (sobrevive a los reinicios)
+#   polaris-db-init    one-shot: crea el esquema polaris_schema en Postgres
+#   polaris-bootstrap  one-shot: crea las tablas, el realm POLARIS y el usuario root
+#   polaris            servidor REST de Iceberg (API 8181, salud y métricas 8182)
+#   polaris-init       one-shot: crea el catálogo "iabd" en s3://warehouse/iceberg
+#
+# Conexión desde los contenedores de la red bigdata (lab, Airflow, Spark):
+#   URI         http://polaris:8181/api/catalog
+#   warehouse   iabd
+#   credencial  ${POLARIS_CLIENT_ID}:${POLARIS_CLIENT_SECRET}, scope PRINCIPAL_ROLE:ALL
+#   S3          las credenciales de MinIO: el catálogo no las reparte (stsUnavailable)
+#
+# El catálogo anuncia http://minio:9000 como endpoint de S3, así que los
+# clientes tienen que estar dentro de la red bigdata (desde el host, solo la
+# API de gestión y los metadatos).
+# =============================================================================
+
+# Polaris arranca con todo lo que use el lakehouse. fuentes + spark-lab NO lo
+# incluye: Spark tiene que arrancar sin él.
+x-perfiles-polaris: &perfiles-polaris
+  [polaris, orquestacion, spark, streaming, spark-airflow, spark-cluster, integrador]
+
+# Persistencia relacional (JDBC) compartida por el servidor y el bootstrap.
+x-polaris-db: &polaris-db
+  POLARIS_PERSISTENCE_TYPE: relational-jdbc
+  POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE: postgresql
+  QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://postgres-polaris:5432/polaris
+  QUARKUS_DATASOURCE_USERNAME: polaris
+  QUARKUS_DATASOURCE_PASSWORD: polaris
+
+services:
+
+  postgres-polaris:
+    image: ${POSTGRES_IMAGE}
+    container_name: iabd-de-postgres-polaris
+    hostname: postgres-polaris
+    profiles: *perfiles-polaris
+    environment:
+      POSTGRES_USER: polaris
+      POSTGRES_PASSWORD: polaris
+      POSTGRES_DB: polaris
+    volumes:
+      - postgres_polaris_data:/var/lib/postgresql/data
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U polaris"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    networks: [bigdata]
+
+  # One-shot: crea el esquema polaris_schema. Desde Polaris 1.9 el bootstrap ya
+  # no lo crea (lo considera tarea del administrador de la base de datos) y, sin
+  # él, falla con "no schema has been selected to create in". El servidor y el
+  # bootstrap lo seleccionan con currentSchema=POLARIS_SCHEMA, su valor por
+  # defecto. Idempotente: IF NOT EXISTS. Se usa un contenedor y no
+  # /docker-entrypoint-initdb.d porque así también sirve para un volumen que ya
+  # estaba creado.
+  polaris-db-init:
+    image: ${POSTGRES_IMAGE}
+    container_name: iabd-de-polaris-db-init
+    profiles: *perfiles-polaris
+    environment:
+      PGPASSWORD: polaris
+    command:
+      - psql
+      - -h
+      - postgres-polaris
+      - -U
+      - polaris
+      - -d
+      - polaris
+      - -v
+      - ON_ERROR_STOP=1
+      - -c
+      - CREATE SCHEMA IF NOT EXISTS polaris_schema AUTHORIZATION polaris;
+    mem_limit: 64m
+    depends_on:
+      postgres-polaris:
+        condition: service_healthy
+    restart: "no"
+    networks: [bigdata]
+
+  # One-shot: crea las tablas de Polaris, el realm POLARIS y el usuario root.
+  # Idempotente desde Polaris 1.x: si el realm ya existe, avisa y termina con 0.
+  polaris-bootstrap:
+    image: apache/polaris-admin-tool:${POLARIS_VERSION}
+    container_name: iabd-de-polaris-bootstrap
+    profiles: *perfiles-polaris
+    environment:
+      <<: *polaris-db
+      JAVA_OPTS_APPEND: "-Xmx256m"
+    command:
+      - bootstrap
+      - --realm=POLARIS
+      - --credential=POLARIS,${POLARIS_CLIENT_ID},${POLARIS_CLIENT_SECRET}
+    mem_limit: 512m
+    depends_on:
+      polaris-db-init:
+        condition: service_completed_successfully
+    restart: "no"
+    networks: [bigdata]
+
+  polaris:
+    image: apache/polaris:${POLARIS_VERSION}
+    container_name: iabd-de-polaris
+    hostname: polaris
+    profiles: *perfiles-polaris
+    environment:
+      <<: *polaris-db
+      POLARIS_REALM_CONTEXT_REALMS: POLARIS
+      QUARKUS_OTEL_SDK_DISABLED: "true"
+      # Heap acotado. La imagen (UBI + run-java.sh) añade JAVA_OPTS_APPEND a sus
+      # opciones; sin él usaría hasta el 80 % del mem_limit.
+      JAVA_OPTS_APPEND: "-Xms256m -Xmx512m"
+      # Credenciales con las que el propio Polaris lee y escribe metadatos en
+      # MinIO: usuario polaris, limitado al bucket warehouse (lo crea minio-init)
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: ${MINIO_POLARIS_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_POLARIS_PASSWORD}
+      # Permite purge_table (DROP ... PURGE), que por defecto Polaris prohíbe.
+      # Mismo formato que el docker-compose de Polaris (client/python, regtests).
+      polaris.features."DROP_WITH_PURGE_ENABLED": "true"
+    ports:
+      - "8181:8181"   # API REST de Iceberg y de gestión
+      - "8182:8182"   # salud y métricas (/q/health, /q/metrics)
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8182/q/health"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 15s
+    depends_on:
+      polaris-bootstrap:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    networks: [bigdata]
+
+  # One-shot: crea el catálogo "iabd" y da permisos de contenido a catalog_admin.
+  polaris-init:
+    image: ${CURL_IMAGE}
+    container_name: iabd-de-polaris-init
+    profiles: *perfiles-polaris
+    environment:
+      POLARIS_CLIENT_ID: ${POLARIS_CLIENT_ID}
+      POLARIS_CLIENT_SECRET: ${POLARIS_CLIENT_SECRET}
+      POLARIS_CATALOG: ${POLARIS_WAREHOUSE}
+      POLARIS_LOCATION: s3://warehouse/iceberg
+    volumes:
+      - ./polaris/init-catalog.sh:/init-catalog.sh:ro
+    entrypoint: ["/bin/sh", "/init-catalog.sh"]
+    mem_limit: 64m
+    depends_on:
+      polaris:
+        condition: service_healthy
+    restart: "no"
+    networks: [bigdata]
+
+networks:
+  bigdata:
+    name: bigdata
+
+volumes:
+  postgres_polaris_data:

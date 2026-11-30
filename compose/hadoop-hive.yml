@@ -1,0 +1,341 @@
+# =============================================================================
+# compose/hadoop-hive.yml — Lago clásico: HDFS, YARN, Hive Metastore y Trino
+#
+#   namenode / datanode         HDFS (UI 9870 y 9864; RPC 8020)
+#   resourcemanager/nodemanager YARN (UI 8088 y 8042)
+#   hdfs-init                   one-shot: /user/hive/warehouse y /tmp en HDFS
+#   mysql-metastore             MySQL del catálogo de Hive (3306)
+#   hive-metastore              Hive Metastore (Thrift 9083)
+#   hiveserver2                 JDBC 10000, UI 10002
+#   trino                       motor de consulta (8080) con catálogos lago_hdfs,
+#                               lago_minio, mysql y tpch
+#
+# Es el stack del Bloque 1 sin cambios de comportamiento: mismos servicios,
+# puertos, catálogos y perfiles (hadoop, hive y el paraguas lake). Lo nuevo:
+#   - Desaparece el perfil all.
+#   - mem_limit en cada servicio y heap explícito en cada JVM:
+#     HADOOP_HEAPSIZE_MAX en Hadoop, -Xmx en SERVICE_OPTS en Hive (va detrás
+#     del -Xmx1G fijo de la imagen y lo sustituye) y jvm.config en Trino.
+#   - Catálogo iceberg de Trino contra Polaris, opcional: trino/catalog-opcional.
+#
+# Las imágenes de Hadoop y Hive solo existen para amd64: en Apple Silicon se
+# ejecutan emuladas. El resto del stack es multiarquitectura.
+# =============================================================================
+
+# --- Perfiles ----------------------------------------------------------------
+x-perfiles-hadoop: &perfiles-hadoop
+  [hadoop, lake]
+x-perfiles-hive: &perfiles-hive
+  [hive, lake]
+
+x-amd64: &amd64 linux/amd64
+
+# IMPRESCINDIBLE: la imagen apache/hadoop hereda de apache/hadoop-runner, que fija
+# HADOOP_CONF_DIR=/etc/hadoop (un directorio vacío pensado para el mecanismo de
+# variables CORE-SITE.XML_*). Lo reapuntamos al conf dir real de la distribución,
+# que es donde montamos nuestros XML y donde ya viven hadoop-env.sh y log4j.properties.
+x-hadoop-env: &hadoop-env
+  HADOOP_CONF_DIR: /opt/hadoop/etc/hadoop
+  HDFS_NAMENODE_USER: root
+  HDFS_DATANODE_USER: root
+  HDFS_SECONDARYNAMENODE_USER: root
+  YARN_RESOURCEMANAGER_USER: root
+  YARN_NODEMANAGER_USER: root
+  # Heap de cada demonio (Hadoop 3; HADOOP_HEAPSIZE es el nombre antiguo)
+  HADOOP_HEAPSIZE_MAX: 512m
+
+x-hadoop-config-vols: &hadoop-config-vols
+  - ./hadoop/config/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+  - ./hadoop/config/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+  - ./hadoop/config/yarn-site.xml:/opt/hadoop/etc/hadoop/yarn-site.xml:ro
+  - ./hadoop/config/mapred-site.xml:/opt/hadoop/etc/hadoop/mapred-site.xml:ro
+
+services:
+
+  # =========================================================================
+  # BLOQUE HADOOP: HDFS (namenode + datanode) y YARN (RM + NM)
+  # =========================================================================
+  namenode:
+    image: ${HADOOP_IMAGE}
+    container_name: iabd-de-namenode
+    platform: *amd64
+    hostname: namenode
+    user: root
+    profiles: *perfiles-hadoop
+    environment: *hadoop-env
+    command: ["/bin/bash", "/opt/hadoop/scripts/start-hdfs.sh"]
+    volumes:
+      - ./hadoop/config/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./hadoop/config/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+      - ./hadoop/config/yarn-site.xml:/opt/hadoop/etc/hadoop/yarn-site.xml:ro
+      - ./hadoop/config/mapred-site.xml:/opt/hadoop/etc/hadoop/mapred-site.xml:ro
+      - ./hadoop/scripts/start-hdfs.sh:/opt/hadoop/scripts/start-hdfs.sh:ro
+      - ./sample-data:/sample-data:ro
+      - namenode_data:/opt/hadoop/dfs/name
+    ports:
+      - "9870:9870"   # NameNode Web UI
+      - "8020:8020"   # NameNode RPC (acceso HDFS desde el host, opcional)
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/9870'"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    networks: [bigdata]
+
+  datanode:
+    image: ${HADOOP_IMAGE}
+    container_name: iabd-de-datanode
+    platform: *amd64
+    hostname: datanode
+    user: root
+    profiles: *perfiles-hadoop
+    environment: *hadoop-env
+    command: ["hdfs", "datanode"]
+    volumes:
+      - ./hadoop/config/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./hadoop/config/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+      - ./hadoop/config/yarn-site.xml:/opt/hadoop/etc/hadoop/yarn-site.xml:ro
+      - ./hadoop/config/mapred-site.xml:/opt/hadoop/etc/hadoop/mapred-site.xml:ro
+      - datanode_data:/opt/hadoop/dfs/data
+    ports:
+      - "9864:9864"   # DataNode Web UI
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/9864'"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    depends_on:
+      namenode:
+        condition: service_healthy
+    networks: [bigdata]
+
+  resourcemanager:
+    image: ${HADOOP_IMAGE}
+    container_name: iabd-de-resourcemanager
+    platform: *amd64
+    hostname: resourcemanager
+    user: root
+    profiles: *perfiles-hadoop
+    environment: *hadoop-env
+    command: ["yarn", "resourcemanager"]
+    volumes: *hadoop-config-vols
+    ports:
+      - "8088:8088"   # ResourceManager Web UI
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/8088'"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    depends_on:
+      namenode:
+        condition: service_healthy
+    networks: [bigdata]
+
+  nodemanager:
+    image: ${HADOOP_IMAGE}
+    container_name: iabd-de-nodemanager
+    platform: *amd64
+    hostname: nodemanager
+    user: root
+    profiles: *perfiles-hadoop
+    environment: *hadoop-env
+    command: ["yarn", "nodemanager"]
+    volumes: *hadoop-config-vols
+    ports:
+      - "8042:8042"   # NodeManager Web UI
+    # Demonio (512 m) + los contenedores de los trabajos MapReduce de ejemplo
+    mem_limit: 1536m
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/8042'"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    depends_on:
+      resourcemanager:
+        condition: service_started
+    networks: [bigdata]
+
+  # One-shot: prepara los directorios base en HDFS. Idempotente.
+  hdfs-init:
+    image: ${HADOOP_IMAGE}
+    container_name: iabd-de-hdfs-init
+    platform: *amd64
+    user: root
+    profiles: *perfiles-hadoop
+    environment: *hadoop-env
+    volumes: *hadoop-config-vols
+    command:
+      - /bin/bash
+      - -c
+      - |
+        set -e
+        echo "Esperando a que HDFS acepte operaciones...";
+        until hdfs dfs -ls / >/dev/null 2>&1; do sleep 3; done;
+        # Con datos previos, el namenode arranca en modo seguro hasta que el
+        # datanode informa de sus bloques: ls funciona, pero mkdir falla.
+        echo "Esperando a que el namenode salga del modo seguro...";
+        hdfs dfsadmin -safemode wait;
+        hdfs dfs -mkdir -p /user/hive/warehouse /tmp;
+        hdfs dfs -chmod -R 1777 /tmp;
+        hdfs dfs -chmod -R 777  /user/hive/warehouse;
+        echo "HDFS inicializado: /user/hive/warehouse y /tmp creados.";
+    mem_limit: 512m
+    depends_on:
+      namenode:
+        condition: service_healthy
+      datanode:
+        condition: service_started
+    restart: "no"
+    networks: [bigdata]
+
+  # =========================================================================
+  # BLOQUE HIVE: MySQL del metastore + Metastore + HiveServer2
+  # Dos MySQL separados por rol:
+  #   mysql-metastore -> SOLO el catálogo de Hive (metadatos), aquí
+  #   mysql-retail    -> SOLO retail_db (origen operacional), en base.yml
+  # =========================================================================
+  mysql-metastore:
+    image: ${MYSQL_IMAGE}
+    container_name: iabd-de-mysql-metastore
+    hostname: mysql-metastore
+    profiles: *perfiles-hive
+    command: ["--default-authentication-plugin=mysql_native_password"]
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+    volumes:
+      - mysql_metastore_data:/var/lib/mysql
+    ports:
+      - "3306:3306"   # metastore
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    networks: [bigdata]
+
+  hive-metastore:
+    build:
+      context: ./hive
+      args:
+        HIVE_VERSION: ${HIVE_VERSION}
+        MYSQL_CONNECTOR_VERSION: ${MYSQL_CONNECTOR_VERSION}
+    image: hive-mysql:${HIVE_VERSION}
+    container_name: iabd-de-hive-metastore
+    platform: *amd64
+    hostname: hive-metastore
+    profiles: *perfiles-hive
+    environment:
+      SERVICE_NAME: metastore
+      DB_DRIVER: mysql
+      DEFAULT_FS: hdfs://namenode:8020
+      HIVE_WAREHOUSE_PATH: /user/hive/warehouse
+      HADOOP_CONF_DIR: /opt/hive/conf
+      HIVE_AUX_JARS_PATH: /opt/hadoop/share/hadoop/tools/lib/hadoop-aws-3.4.1.jar,/opt/hadoop/share/hadoop/tools/lib/bundle-2.24.6.jar
+      # -Xmx512m va detrás del -Xmx1G que pone la imagen y lo sustituye
+      SERVICE_OPTS: >-
+        -Xmx512m
+        -Djavax.jdo.option.ConnectionDriverName=com.mysql.cj.jdbc.Driver
+        -Djavax.jdo.option.ConnectionURL=jdbc:mysql://mysql-metastore:3306/metastore?sslMode=DISABLED
+        -Djavax.jdo.option.ConnectionUserName=${MYSQL_USER}
+        -Djavax.jdo.option.ConnectionPassword=${MYSQL_PASSWORD}
+    volumes:
+      - ./hive/conf/core-site.xml:/opt/hive/conf/core-site.xml:ro
+      - ./hive/conf/hdfs-site.xml:/opt/hive/conf/hdfs-site.xml:ro
+    ports:
+      - "9083:9083"
+    mem_limit: 1g
+    depends_on:
+      mysql-metastore:
+        condition: service_healthy
+      hdfs-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/9083'"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    networks: [bigdata]
+
+  hiveserver2:
+    image: hive-mysql:${HIVE_VERSION}
+    container_name: iabd-de-hiveserver2
+    platform: *amd64
+    hostname: hiveserver2
+    profiles: *perfiles-hive
+    entrypoint: ["sh", "-c", "rm -f /opt/hive/conf/*.pid; exec /entrypoint.sh"]
+    environment:
+      SERVICE_NAME: hiveserver2
+      IS_RESUME: "true"
+      DEFAULT_FS: hdfs://namenode:8020
+      HIVE_WAREHOUSE_PATH: /user/hive/warehouse
+      HADOOP_CONF_DIR: /opt/hive/conf
+      HIVE_AUX_JARS_PATH: /opt/hadoop/share/hadoop/tools/lib
+      SERVICE_OPTS: "-Xmx768m -Dhive.metastore.uris=thrift://hive-metastore:9083"
+    volumes:
+      - ./hive/conf/core-site.xml:/opt/hive/conf/core-site.xml:ro
+      - ./hive/conf/hdfs-site.xml:/opt/hive/conf/hdfs-site.xml:ro
+    ports:
+      - "10000:10000"
+      - "10002:10002"
+    mem_limit: 1280m
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/10000'"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    depends_on:
+      hive-metastore:
+        condition: service_healthy
+    networks: [bigdata]
+
+  # =========================================================================
+  # TRINO: motor de consulta sobre el lago (HDFS o MinIO) vía metastore de Hive
+  # Heap fijado en trino/etc/jvm.config (la imagen usa el 80 % de la memoria).
+  # =========================================================================
+  trino:
+    image: ${TRINO_IMAGE}
+    container_name: iabd-de-trino
+    hostname: trino
+    profiles: [lake]
+    environment:
+      HADOOP_USER_NAME: hive
+      # Para el catálogo opcional trino/catalog-opcional/iceberg.properties
+      POLARIS_WAREHOUSE: ${POLARIS_WAREHOUSE}
+      POLARIS_CREDENTIAL: ${POLARIS_CLIENT_ID}:${POLARIS_CLIENT_SECRET}
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+    volumes:
+      - ./trino/catalog:/etc/trino/catalog:ro
+      - ./trino/hadoop:/etc/hadoop:ro
+      - ./trino/etc/jvm.config:/etc/trino/jvm.config:ro
+    ports:
+      - "8080:8080"   # el 8080 también es del master de Spark: no a la vez
+    mem_limit: 1536m
+    healthcheck:
+      # Script de la propia imagen de Trino: comprueba que ha terminado de arrancar
+      test: ["CMD", "/usr/lib/trino/bin/health-check"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    depends_on:
+      hive-metastore:
+        condition: service_healthy
+    networks: [bigdata]
+
+networks:
+  bigdata:
+    name: bigdata
+
+volumes:
+  namenode_data:
+  datanode_data:
+  mysql_metastore_data:

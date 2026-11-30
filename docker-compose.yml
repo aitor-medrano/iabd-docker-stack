@@ -1,0 +1,105 @@
+# =============================================================================
+# Stack Docker del curso — IABD
+# Un único proyecto Compose (iabd-de) repartido en varios ficheros con include.
+#
+#   compose/base.yml         minio, mysql-retail, mongodb (+ sus init)
+#   compose/lakehouse.yml    Polaris (catálogo Iceberg REST) + su Postgres
+#   compose/ingenieria.yml   nodo lab (DuckDB, dlt, dbt, PyIceberg) + Airflow 3
+#   compose/spark.yml        spark-lab (local[*]), spark-connect, master y 2 workers
+#   compose/kafka.yml        Kafka KRaft (1 broker o clúster de 3), kafka-ui, Kafka
+#                            Connect con Debezium y Aiven, Schema Registry opcional
+#   compose/nifi.yml         NiFi 2.x
+#   compose/hadoop-hive.yml  HDFS, YARN, Hive Metastore, HiveServer2 y Trino
+#
+# Nada arranca por defecto: todo va detrás de perfiles. Lo habitual es elegir
+# una RECETA por sesión, que ya arrastra todo lo que necesita:
+#
+#   Receta               Arranca                                        Sesiones de los apuntes
+#   -- Bloque 1. Ingeniería de datos --
+#   fuentes              lab, mysql-retail, mongodb, minio              Formatos, SQL analítico, modelado
+#                                                                       dimensional, dlt y dbt
+#   lake                 Hadoop, Hive, Trino, minio y retail_db         Almacenamiento distribuido y
+#                                                                       motores de consulta
+#   elt                  lab, minio, Airflow y retail_db                Orquestación con Airflow
+#   -- Bloque 2. Procesamiento distribuido sobre el lakehouse --
+#   lab + polaris        lab, mysql-retail, minio, Polaris              1. Lakehouse con Iceberg
+#   orquestacion         fuentes + Airflow + Polaris                    1. Lakehouse con Iceberg (actividad 2)
+#   fuentes + spark-lab  fuentes + Spark local, sin Polaris             2. Fundamentos (DuckDB frente a Spark)
+#   spark                spark-lab, polaris, minio, mysql, mongodb      2 a 7
+#   spark-cluster        spark + master y 2 workers, sin mongodb        2. Fundamentos (driver y executors)
+#   -- Bloque 3. Datos en movimiento --
+#   kafka                broker único + kafka-ui                        1. Kafka (I)
+#   kafka-cluster        3 brokers + kafka-ui                           2. Kafka (II)
+#   cdc                  kafka, kafka-connect, kafka-ui, mysql, minio   3. Kafka Connect y CDC
+#   nifi                 nifi, kafka, kafka-ui, minio, mysql-retail     4 y 5. NiFi
+#   streaming            spark + kafka (1 broker), sin mongodb          6 y 7. Structured Streaming
+#   integrador           nifi, kafka, kafka-connect, spark-lab,         8. Proyecto integrador
+#                        polaris, minio, mysql-retail
+#   spark-airflow        spark + spark-connect + Airflow, sin mongodb   8. Proyecto integrador (tareas Spark
+#                                                                       del DAG, aparte de integrador)
+#
+#   docker compose --profile fuentes up -d
+#   docker compose --profile fuentes --profile spark-lab up -d      # se combinan repitiendo --profile
+#
+# Perfiles de componente (ajustes finos): minio, lab, mongodb, polaris,
+# spark-lab, spark-connect, airflow, kafka, kafka-ui, kafka-connect,
+# schema-registry (opcional, se añade a cdc), nifi, hadoop, hive.
+# El perfil all desaparece: el stack entero no cabe en 16 GB.
+#
+# Combinaciones que NO se pueden levantar a la vez (mismo puerto del host):
+#   spark-cluster y lake (8080: master de Spark y Trino)
+#   kafka y kafka-cluster (9094)
+#
+# Memoria por receta (objetivo: < 8 GB de uso real). "Límite" es la suma de los
+# mem_limit de los servicios que se quedan en marcha (los *-init terminan): es
+# el máximo que Docker permitiría, no lo que se usa. "Estimada" es una
+# ESTIMACIÓN SIN MEDIR, con una sesión de Spark abierta donde la hay.
+# "Reposo" es lo medido el 26 nov con medir-memoria.sh (Docker Desktop,
+# Windows): cada receta sola, recién arrancada y 45 s después de quedar sana,
+# sin sesión de Spark ni flujos. Tras usarla sube: después de las pruebas de
+# humo, spark-connect pasó de 0,4 a 1,1 GB, NiFi de 1,0 a 1,1 GB y Kafka
+# Connect de 0,6 a 0,7 GB. Con trabajo real se acerca a "Estimada".
+# Se mide con: bash medir-memoria.sh
+#   Receta               Límite    Estimada   Reposo
+#   fuentes              4,0 GB    ~2,5 GB    0,5 GB
+#   fuentes + spark-lab  7,0 GB    ~4,5 GB    0,6 GB
+#   lab + polaris        4,5 GB    ~2,5 GB    0,7 GB
+#   orquestacion         8,5 GB    ~5 GB      1,8 GB
+#   elt                  6,5 GB    ~4 GB      -
+#   spark                6,2 GB    ~4,5 GB    1,1 GB
+#   streaming            6,5 GB    ~5 GB      1,1 GB
+#   spark-airflow        10,2 GB   ~6,5 GB    2,0 GB
+#   spark-cluster        9,2 GB    ~6,5 GB    1,2 GB
+#   kafka                1,5 GB    ~1 GB      0,5 GB
+#   kafka-cluster        3,5 GB    ~2,5 GB    1,2 GB
+#   cdc                  3,8 GB    ~2,5 GB    1,4 GB
+#   nifi                 4,8 GB    ~3 GB      1,8 GB
+#   integrador           9,5 GB    ~6,5 GB    2,8 GB (si no cabe: heap de NiFi
+#                                                    a 768m y driver de Spark a 1g)
+#   lake                 9,5 GB    ~6 GB      -
+#
+# Las rutas de los ficheros incluidos se resuelven desde esta carpeta
+# (project_directory: .) y sus variables salen de este mismo .env.
+# =============================================================================
+
+name: iabd-de
+
+include:
+  - path: compose/base.yml
+    project_directory: .
+  - path: compose/lakehouse.yml
+    project_directory: .
+  - path: compose/ingenieria.yml
+    project_directory: .
+  - path: compose/spark.yml
+    project_directory: .
+  - path: compose/kafka.yml
+    project_directory: .
+  - path: compose/nifi.yml
+    project_directory: .
+  - path: compose/hadoop-hive.yml
+    project_directory: .
+
+networks:
+  bigdata:
+    name: bigdata

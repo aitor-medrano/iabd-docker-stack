@@ -1,0 +1,23 @@
+# Paquetes del nodo lab SIN versión del stack.
+# Las versiones de DuckDB, dlt, dbt y PyIceberg NO van aquí: las fija el .env y
+# llegan como build args (ver el Dockerfile). Así el lab y el entorno ELT de
+# Airflow usan siempre las mismas.
+# Resolución comprobada con uv para Python 3.12 (amd64 y arm64) con
+# duckdb 1.5.6, dlt 1.32.0, dbt-core 1.12.7, dbt-duckdb 1.11.1 y pyiceberg 0.12.0.
+
+# Driver MySQL para la fuente relacional (sql_database de dlt)
+SQLAlchemy>=2.0
+PyMySQL>=1.1
+
+# Fuente documental: dlt no tiene extra de MongoDB; su fuente usa pymongo
+pymongo>=4.10
+
+# Object storage: SDK y CLI de AWS. Sirven igual contra MinIO y contra S3,
+# y toman el endpoint y las credenciales de las variables AWS_* del compose.
+boto3>=1.35
+awscli>=1.35
+
+# Entorno de trabajo
+jupyterlab>=4.2
+pandas>=2.2
+pyarrow>=17.0

@@ -1,0 +1,45 @@
+# Comprueba en cada push y pull request que el stack sigue siendo válido:
+#   - docker compose config resuelve cada receta (YAML, include, perfiles y
+#     variables del .env), sin arrancar nada;
+#   - los scripts de bash y de Python no tienen errores de sintaxis;
+#   - ningún fichero de texto tiene finales de línea CRLF.
+# No construye imágenes ni levanta contenedores: eso se prueba a mano con las
+# pruebas de humo (ver README).
+name: Validar el stack
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Recetas de Compose
+        run: |
+          set -e
+          for receta in fuentes "fuentes spark-lab" lake elt "lab polaris" orquestacion \
+                        spark spark-cluster kafka kafka-cluster cdc "cdc schema-registry" \
+                        nifi streaming integrador spark-airflow; do
+            perfiles=""
+            for p in $receta; do perfiles="$perfiles --profile $p"; done
+            servicios=$(docker compose $perfiles config --services | wc -l)
+            echo "$receta: $servicios servicios"
+            [ "$servicios" -gt 0 ]
+          done
+
+      - name: Sintaxis de bash
+        run: |
+          set -e
+          for f in $(git ls-files '*.sh'); do bash -n "$f"; echo "ok $f"; done
+
+      - name: Sintaxis de Python
+        run: python3 -m py_compile $(git ls-files '*.py')
+
+      - name: Sin finales de línea CRLF
+        run: |
+          if git ls-files --eol | grep -v -- '-text' | grep 'w/crlf'; then
+            echo "Hay ficheros con CRLF (ver arriba)"; exit 1
+          fi

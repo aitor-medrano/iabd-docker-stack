@@ -1,0 +1,286 @@
+# =============================================================================
+# compose/base.yml — Fuentes y almacenamiento que comparte todo el curso
+#
+#   minio          almacén de objetos compatible con S3: el lago (API 9000, consola 9001)
+#   minio-init     one-shot: crea los buckets raw-data, processed y warehouse
+#   mysql-retail   origen relacional: retail_db (host 3307)
+#   retail-init    one-shot: carga retail_db y crea los usuarios iabd y debezium
+#   mongodb        origen documental: catálogo de productos con reseñas (27017)
+#   mongo-init     one-shot: crea el usuario de solo lectura e importa el catálogo
+#
+# Se incluye desde docker-compose.yml con project_directory: . , así que las
+# rutas relativas (./sample-data...) se resuelven desde la raíz del stack y las
+# variables se toman del .env de la raíz.
+#
+# Perfiles: cada servicio declara su perfil de componente y TODAS las recetas en
+# las que participa. Compose no hereda perfiles a través de depends_on: si una
+# receta activa un servicio, también tiene que activar aquello de lo que depende.
+# =============================================================================
+
+# --- Perfiles ----------------------------------------------------------------
+# minio: lo necesitan el lago clásico (lake), Polaris, Airflow, todo Spark y NiFi.
+x-perfiles-minio: &perfiles-minio
+  [minio, polaris, airflow, lake, elt, fuentes, orquestacion, spark, streaming, spark-airflow, spark-cluster, nifi, cdc, integrador]
+# retail_db: origen de dlt, de Trino (conector MySQL) y del JDBC de Spark.
+x-perfiles-retail: &perfiles-retail
+  [lab, airflow, lake, elt, fuentes, orquestacion, spark, streaming, spark-airflow, spark-cluster, nifi, cdc, integrador]
+# MongoDB: dlt (Bloque 1) y el conector de Spark (Bloque 2, sesión 5).
+# No entra en streaming, spark-airflow ni spark-cluster: no lo necesitan y son
+# las recetas que más se acercan a los 8 GB. Si hiciera falta: --profile mongodb.
+x-perfiles-mongo: &perfiles-mongo
+  [mongodb, fuentes, orquestacion, spark]
+
+services:
+
+  # =========================================================================
+  # MINIO: almacén de objetos compatible con S3 (el lago)
+  # Imagen fijada: el repositorio open source de MinIO se archivó en abril de
+  # 2026 y esta es su última release oficial. No se actualiza.
+  # =========================================================================
+  minio:
+    image: ${MINIO_IMAGE}
+    container_name: iabd-de-minio
+    hostname: minio
+    profiles: *perfiles-minio
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9000:9000"   # API S3
+      - "9001:9001"   # Consola web (solo explorador de objetos)
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "mc ready local || curl -sf http://localhost:9000/minio/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    networks: [bigdata]
+
+  # One-shot: crea los buckets raw-data, processed y warehouse y los usuarios
+  # de MinIO. Idempotente: se ejecuta en cada arranque y no rompe nada si ya
+  # existen. El catálogo Iceberg de Polaris vive en s3://warehouse/iceberg.
+  #   minioadmin  root: solo para administrar (minio-init, consola, mc admin)
+  #   lab         política readwrite: cualquier bucket, sin administración
+  #               (lab y Airflow; no puede crear usuarios ni políticas)
+  #   polaris     política polaris-warehouse: solo el bucket warehouse
+  # Los demás servicios (Spark, Kafka Connect, NiFi, Hive, Trino) siguen con
+  # minioadmin.
+  minio-init:
+    image: ${MC_IMAGE}
+    container_name: iabd-de-minio-init
+    profiles: *perfiles-minio
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_LAB_USER: ${MINIO_LAB_USER}
+      MINIO_LAB_PASSWORD: ${MINIO_LAB_PASSWORD}
+      MINIO_POLARIS_USER: ${MINIO_POLARIS_USER}
+      MINIO_POLARIS_PASSWORD: ${MINIO_POLARIS_PASSWORD}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+        for b in raw-data processed warehouse; do mc mb --ignore-existing local/$$b; done
+        echo "Buckets listos."
+
+        # Política de Polaris: todo sobre el bucket warehouse y nada más
+        cat > /tmp/polaris-warehouse.json <<'JSON'
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Action": ["s3:*"],
+            "Resource": ["arn:aws:s3:::warehouse", "arn:aws:s3:::warehouse/*"]
+          }]
+        }
+        JSON
+        mc admin policy create local polaris-warehouse /tmp/polaris-warehouse.json
+
+        # Usuario y política. attach falla si la política ya está asignada, así
+        # que antes se mira "PolicyName:" en user info (sin grep: la imagen de
+        # mc es ubi-micro y solo trae lo mínimo).
+        tiene_politica() {
+          case "$$(mc admin user info local "$$1")" in
+            *"PolicyName:"*"$$2"*) return 0 ;;
+            *) return 1 ;;
+          esac
+        }
+        crear_usuario() {
+          mc admin user add local "$$1" "$$2"
+          tiene_politica "$$1" "$$3" || mc admin policy attach local "$$3" --user "$$1"
+          tiene_politica "$$1" "$$3"
+          echo "Usuario $$1 con la política $$3."
+        }
+        crear_usuario "$$MINIO_LAB_USER" "$$MINIO_LAB_PASSWORD" readwrite
+        crear_usuario "$$MINIO_POLARIS_USER" "$$MINIO_POLARIS_PASSWORD" polaris-warehouse
+    mem_limit: 128m
+    depends_on:
+      minio:
+        condition: service_healthy
+    restart: "no"
+    networks: [bigdata]
+
+  # =========================================================================
+  # MYSQL-RETAIL: origen operacional retail_db
+  # (El MySQL del catálogo de Hive, mysql-metastore, vive en hadoop-hive.yml.)
+  # Binlog para Debezium (CDC). En MySQL 8.0 ya viene activado y en formato
+  # ROW por defecto; aquí se deja explícito lo que Debezium necesita:
+  #   --server-id fijo, --log-bin y --binlog-row-image=FULL (imagen completa
+  #   de la fila). binlog_format no se pasa: ROW es el valor por defecto y la
+  #   variable está obsoleta desde la 8.0.34.
+  #   --binlog-expire-logs-seconds: 3 días (por defecto 30) para no llenar el disco.
+  # No cambia nada para dlt, DuckDB, Trino ni Spark: solo leen.
+  # =========================================================================
+  mysql-retail:
+    image: ${MYSQL_IMAGE}
+    container_name: iabd-de-mysql-retail
+    hostname: mysql-retail
+    profiles: *perfiles-retail
+    command:
+      - --default-authentication-plugin=mysql_native_password
+      - --server-id=1
+      - --log-bin=mysql-bin
+      - --binlog-row-image=FULL
+      - --binlog-expire-logs-seconds=259200
+      # Memoria: performance_schema reserva varios cientos de MB y en el curso
+      # no se usa (Debezium tampoco lo necesita). El buffer pool se deja
+      # explícito en 128M, de sobra para retail_db.
+      - --performance-schema=OFF
+      - --innodb-buffer-pool-size=128M
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: retail_db
+    volumes:
+      - mysql_retail_data:/var/lib/mysql
+    ports:
+      - "3307:3306"   # host 3307 para no chocar con mysql-metastore (3306)
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    networks: [bigdata]
+
+  # One-shot: carga retail_db (create_db.sql hace DROP TABLE IF EXISTS, así que
+  # se puede repetir) y crea el usuario de aplicación y el de Debezium.
+  # Idempotente.
+  retail-init:
+    image: ${MYSQL_IMAGE}
+    container_name: iabd-de-retail-init
+    profiles: *perfiles-retail
+    volumes:
+      - ./sample-data:/sample-data:ro
+    command:
+      - /bin/bash
+      - -c
+      - |
+        set -e
+        echo "Cargando retail_db en mysql-retail...";
+        mysql -h mysql-retail -u root -p${MYSQL_ROOT_PASSWORD} < /sample-data/create_db.sql;
+        echo "Creando el usuario ${RETAIL_USER}...";
+        mysql -h mysql-retail -u root -p${MYSQL_ROOT_PASSWORD} -e "
+          CREATE USER IF NOT EXISTS '${RETAIL_USER}'@'%' IDENTIFIED BY '${RETAIL_PASSWORD}';
+          GRANT SELECT, INSERT, UPDATE, DELETE ON retail_db.* TO '${RETAIL_USER}'@'%';";
+        echo "Creando el usuario ${DEBEZIUM_USER} (CDC con Debezium)...";
+        mysql -h mysql-retail -u root -p${MYSQL_ROOT_PASSWORD} -e "
+          CREATE USER IF NOT EXISTS '${DEBEZIUM_USER}'@'%' IDENTIFIED BY '${DEBEZIUM_PASSWORD}';
+          GRANT SELECT, RELOAD, SHOW DATABASES, REPLICATION SLAVE, REPLICATION CLIENT
+            ON *.* TO '${DEBEZIUM_USER}'@'%';";
+        echo "retail_db lista.";
+    mem_limit: 256m
+    depends_on:
+      mysql-retail:
+        condition: service_healthy
+    restart: "no"
+    networks: [bigdata]
+
+  # =========================================================================
+  # MONGODB: origen documental (dlt en el Bloque 1; Spark en el Bloque 2, sesión 5)
+  # Base de datos retail_db, colección product_catalog: un documento por
+  # producto con categoría y departamento anidados, atributos opcionales y
+  # reseñas (sintéticas) de clientes que lo compraron.
+  # Rama 8.0 (versión mayor, soporte hasta oct. 2029). Con un kernel Linux
+  # entre 6.19 y 7.0.13, MongoDB 8.0.30+ se niega a arrancar: hace falta un
+  # Docker Desktop con kernel 7.0.14 o posterior (ver la página de apuntes).
+  # =========================================================================
+  mongodb:
+    image: ${MONGO_IMAGE}
+    container_name: iabd-de-mongodb
+    hostname: mongodb
+    profiles: *perfiles-mongo
+    # Caché de WiredTiger acotada: por defecto usaría el 50 % de (RAM - 1 GB).
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.25"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
+    volumes:
+      - mongo_data:/data/db
+    ports:
+      - "27017:27017"
+    mem_limit: 768m
+    # Se conecta por el nombre del host y no por 127.0.0.1: durante la primera
+    # inicialización la imagen levanta un mongod temporal que solo escucha en
+    # localhost, y así el servicio no se da por sano hasta que arranca el real.
+    # ping no necesita autenticación.
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--norc", "--host", "mongodb", "--eval", "quit(db.adminCommand({ping: 1}).ok ? 0 : 1)"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 20s
+    networks: [bigdata]
+
+  # One-shot: crea el usuario de aplicación de solo lectura (para dlt y Spark)
+  # e importa el catálogo con --mode=upsert sobre _id. Idempotente: repetirlo
+  # restaura los documentos originales sin duplicarlos.
+  mongo-init:
+    image: ${MONGO_IMAGE}
+    container_name: iabd-de-mongo-init
+    profiles: *perfiles-mongo
+    environment:
+      MONGO_URI: mongodb://${MONGO_ROOT_USER}:${MONGO_ROOT_PASSWORD}@mongodb:27017/?authSource=admin
+      MONGO_USER: ${MONGO_USER}
+      MONGO_PASSWORD: ${MONGO_PASSWORD}
+    volumes:
+      - ./sample-data:/sample-data:ro
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        set -e
+        echo "Creando el usuario $$MONGO_USER (read sobre retail_db)...";
+        mongosh "$$MONGO_URI" --quiet --norc --eval '
+          const u = process.env.MONGO_USER, p = process.env.MONGO_PASSWORD;
+          const adm = db.getSiblingDB("admin");
+          if (adm.getUser(u)) { print("El usuario " + u + " ya existía."); }
+          else { adm.createUser({user: u, pwd: p, roles: [{role: "read", db: "retail_db"}]}); print("Usuario " + u + " creado."); }';
+        echo "Importando retail_db.product_catalog...";
+        mongoimport --uri "$$MONGO_URI" --db retail_db --collection product_catalog \
+          --mode upsert --file /sample-data/mongo/product_catalog.json;
+        mongosh "$$MONGO_URI" --quiet --norc --eval '
+          const n = db.getSiblingDB("retail_db").product_catalog.countDocuments();
+          print("product_catalog: " + n + " documentos.");';
+        echo "MongoDB listo.";
+    mem_limit: 256m
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    restart: "no"
+    networks: [bigdata]
+
+# Misma definición que en docker-compose.yml: Compose admite la declaración
+# repetida si es idéntica, y así este fichero se puede validar por separado.
+networks:
+  bigdata:
+    name: bigdata
+
+volumes:
+  minio_data:
+  mysql_retail_data:
+  mongo_data:

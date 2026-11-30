@@ -1,0 +1,88 @@
+# =============================================================================
+# compose/nifi.yml — Apache NiFi 2.x (Bloque 3: sesiones 4, 5 y 8)
+#
+#   nifi   interfaz web en https://localhost:8443/nifi (usuario único, del .env)
+#
+# NiFi 2 necesita Java 21 (lo trae la imagen) y arranca siempre por HTTPS con un
+# certificado autofirmado: el navegador avisará la primera vez.
+#
+# Desde los procesadores, por la red bigdata:
+#   Kafka   kafka:9092 (PublishKafka / ConsumeKafka + Kafka3ConnectionService)
+#   MinIO   http://minio:9000 en PutS3Object/ListS3/FetchS3Object, con
+#           "Use Path Style Access" y las credenciales de MinIO
+#   MySQL   jdbc:mysql://mysql-retail:3306/retail_db, driver en
+#           /opt/nifi/drivers/mysql-connector-j.jar (imagen propia, ./nifi)
+#   Polaris http://polaris:8181/api/catalog (procesadores de Iceberg, receta integrador)
+#   Ficheros /sample-data (solo lectura) y /workspace/nifi (lectura y escritura)
+#
+# Los flujos, los repositorios y la configuración viven en volúmenes: el lienzo
+# se conserva entre reinicios. NIFI_SENSITIVE_PROPS_KEY fija la clave con la que
+# NiFi cifra las contraseñas de los flujos, para que sobrevivan a un recreado.
+# =============================================================================
+
+x-perfiles-nifi: &perfiles-nifi
+  [nifi, integrador]
+
+services:
+
+  nifi:
+    build:
+      context: ./nifi
+      args:
+        NIFI_VERSION: ${NIFI_VERSION}
+        MYSQL_CONNECTOR_VERSION: ${MYSQL_CONNECTOR_VERSION}
+    image: iabd-de-nifi:${NIFI_VERSION}
+    container_name: iabd-de-nifi
+    hostname: nifi
+    profiles: *perfiles-nifi
+    environment:
+      SINGLE_USER_CREDENTIALS_USERNAME: ${NIFI_USER}
+      # Al menos 12 caracteres: si no, NiFi genera otra y la escribe en el log
+      SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_PASSWORD}
+      NIFI_WEB_HTTPS_PORT: "8443"
+      # Nombre:puerto con el que se entra desde el navegador del host
+      NIFI_WEB_PROXY_HOST: localhost:8443
+      NIFI_SENSITIVE_PROPS_KEY: ${NIFI_SENSITIVE_PROPS_KEY}
+      # Heap acotado (los apuntes publicados usaban 2g)
+      NIFI_JVM_HEAP_INIT: 512m
+      NIFI_JVM_HEAP_MAX: 1g
+      # Para usarlas en los procesadores con ${AWS_ACCESS_KEY_ID}... si se quiere
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      TZ: Europe/Madrid
+    volumes:
+      - nifi_conf:/opt/nifi/nifi-current/conf
+      - nifi_state:/opt/nifi/nifi-current/state
+      - nifi_database_repository:/opt/nifi/nifi-current/database_repository
+      - nifi_flowfile_repository:/opt/nifi/nifi-current/flowfile_repository
+      - nifi_content_repository:/opt/nifi/nifi-current/content_repository
+      - nifi_provenance_repository:/opt/nifi/nifi-current/provenance_repository
+      - nifi_logs:/opt/nifi/nifi-current/logs
+      - ./sample-data:/sample-data:ro
+      - ./workspace:/workspace
+    ports:
+      - "8443:8443"   # https://localhost:8443/nifi
+    # Heap (1 g) + metaspace, hilos y repositorios en memoria
+    mem_limit: 2g
+    # NiFi escucha en el nombre del contenedor (nifi), no en 127.0.0.1. Basta con
+    # que el puerto HTTPS responda: la comprobación no necesita autenticarse.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sk -o /dev/null https://nifi:8443/nifi/ || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 120s
+    networks: [bigdata]
+
+networks:
+  bigdata:
+    name: bigdata
+
+volumes:
+  nifi_conf:
+  nifi_state:
+  nifi_database_repository:
+  nifi_flowfile_repository:
+  nifi_content_repository:
+  nifi_provenance_repository:
+  nifi_logs:

@@ -1,0 +1,57 @@
+# =============================================================================
+# Lo que genera cada uno al usar el stack no entra en el repositorio: así un
+# `git pull` para actualizar versiones nunca choca con el trabajo propio.
+# =============================================================================
+
+# --- workspace: carpeta de trabajo compartida por lab, spark-lab y Airflow ----
+# Solo se versionan las pruebas de humo, el módulo de conexión al lakehouse,
+# las consultas de demostración y las carpetas vacías que montan los servicios.
+workspace/*
+!workspace/smoke/
+!workspace/iceberg/
+workspace/iceberg/*
+!workspace/iceberg/lago.py
+!workspace/notebooks/
+workspace/notebooks/*
+!workspace/notebooks/demos.sql
+!workspace/spark/
+workspace/spark/*
+!workspace/spark/.gitkeep
+!workspace/nifi/
+workspace/nifi/*
+!workspace/nifi/.gitkeep
+
+# --- Airflow ------------------------------------------------------------------
+# Se versionan los DAG del stack; los propios se quedan fuera.
+airflow/dags/*
+!airflow/dags/hola_airflow.py
+!airflow/dags/retail_elt.py
+airflow/logs/*
+!airflow/logs/.gitkeep
+airflow/plugins/*
+!airflow/plugins/.gitkeep
+
+# --- Kafka Connect: conectores propios ----------------------------------------
+kafka/connect-plugins/*
+!kafka/connect-plugins/LEEME.md
+
+# --- Medidas de memoria (medir-memoria.sh) -----------------------------------
+medidas/
+
+# --- Ficheros generados --------------------------------------------------------
+*.duckdb
+*.duckdb.wal
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.dlt/
+target/
+dbt_packages/
+
+# --- Sistema y editores ----------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp

@@ -1,0 +1,72 @@
+# =============================================================================
+# spark-defaults.conf del curso (PLANTILLA)
+#
+# No se edita /opt/spark/conf/spark-defaults.conf a mano: al arrancar cada
+# contenedor de Spark, iabd-entrypoint.sh genera ese fichero a partir de esta
+# plantilla sustituyendo las variables ${...} por las del entorno, que vienen
+# del .env. Así las credenciales viven en un solo sitio.
+#
+# Se carga automáticamente al crear cualquier SparkSession (spark-lab), al
+# arrancar el servidor de Spark Connect y en el clúster (master y workers).
+# =============================================================================
+
+# --- Ejecución ---------------------------------------------------------------
+# Por defecto, modo local: el driver y los executors viven en el mismo
+# contenedor. Para la demo de arquitectura, la sesión indica
+# .master("spark://spark-master:7077").
+spark.master                       local[*]
+spark.driver.memory                ${SPARK_DRIVER_MEMORY}
+# Solo se usan con el clúster: caben en un worker de SPARK_WORKER_MEMORY
+spark.executor.memory              ${SPARK_EXECUTOR_MEMORY}
+spark.executor.cores               1
+spark.network.timeout              300s
+spark.executor.heartbeatInterval   60s
+
+# --- JAR adicionales ---------------------------------------------------------
+# Iceberg, Kafka, MySQL, MongoDB, S3A y Delta. Los descarga el Dockerfile en
+# /opt/spark/extra-jars y aquí se listan con rutas absolutas (convención del
+# proyecto: spark.jars, no extraClassPath). La lista la genera el entrypoint.
+spark.jars                         ${SPARK_EXTRA_JARS}
+
+# --- Lakehouse: catálogo Iceberg "lago" en Polaris ---------------------------
+# Spark carga los catálogos al usarlos por primera vez: si Polaris no está
+# levantado (fuentes + spark-lab), la sesión arranca igual y solo falla lo que toque lago.*
+spark.sql.extensions                         org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions
+spark.sql.catalog.lago                       org.apache.iceberg.spark.SparkCatalog
+spark.sql.catalog.lago.type                  rest
+spark.sql.catalog.lago.uri                   ${POLARIS_URI}
+spark.sql.catalog.lago.warehouse             ${POLARIS_WAREHOUSE}
+spark.sql.catalog.lago.credential            ${POLARIS_CREDENTIAL}
+spark.sql.catalog.lago.scope                 PRINCIPAL_ROLE:ALL
+# OAuth2 explícito: sin estas dos líneas Iceberg avisa de que las deduce
+spark.sql.catalog.lago.rest.auth.type        oauth2
+spark.sql.catalog.lago.oauth2-server-uri     ${POLARIS_URI}/v1/oauth/tokens
+# Sin informes de métricas al catálogo: con createOrReplace Polaris responde 404
+# (la tabla aún no existe) y el aviso, con su traza, solo despista
+spark.sql.catalog.lago.rest-metrics-reporting-enabled false
+# MinIO no ofrece STS: Polaris no reparte credenciales y Spark usa las suyas
+spark.sql.catalog.lago.io-impl               org.apache.iceberg.aws.s3.S3FileIO
+spark.sql.catalog.lago.s3.endpoint           http://minio:9000
+spark.sql.catalog.lago.s3.path-style-access  true
+spark.sql.catalog.lago.s3.access-key-id      ${AWS_ACCESS_KEY_ID}
+spark.sql.catalog.lago.s3.secret-access-key  ${AWS_SECRET_ACCESS_KEY}
+spark.sql.catalog.lago.client.region         us-east-1
+
+# --- MinIO con S3A: Parquet, CSV o JSON sueltos (s3a://bucket/ruta) ----------
+spark.hadoop.fs.s3a.impl                     org.apache.hadoop.fs.s3a.S3AFileSystem
+spark.hadoop.fs.s3a.endpoint                 http://minio:9000
+spark.hadoop.fs.s3a.endpoint.region          us-east-1
+spark.hadoop.fs.s3a.path.style.access        true
+spark.hadoop.fs.s3a.connection.ssl.enabled   false
+spark.hadoop.fs.s3a.aws.credentials.provider org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider
+spark.hadoop.fs.s3a.access.key               ${AWS_ACCESS_KEY_ID}
+spark.hadoop.fs.s3a.secret.key               ${AWS_SECRET_ACCESS_KEY}
+
+# --- Delta Lake (opcional) ---------------------------------------------------
+# Los JAR de Delta ya están en spark.jars. En el curso el formato del lakehouse
+# es Iceberg; para las páginas que usan Delta, la sesión añade al crearse:
+#   .config("spark.sql.extensions",
+#           "io.delta.sql.DeltaSparkSessionExtension,"
+#           "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
+#   .config("spark.sql.catalog.spark_catalog",
+#           "org.apache.spark.sql.delta.catalog.DeltaCatalog")

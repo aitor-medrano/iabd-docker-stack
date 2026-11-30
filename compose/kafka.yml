@@ -1,0 +1,250 @@
+# =============================================================================
+# compose/kafka.yml — Apache Kafka en modo KRaft (sin ZooKeeper)
+#
+#   kafka            broker único (broker + controller): Bloque 3, sesiones 1 y 3 a 8
+#   kafka-1..3       clúster de 3 nodos (broker + controller): Bloque 3, sesión 2
+#   kafka-ui         interfaz web con los dos clústeres configurados (8085)
+#   kafka-connect    Kafka Connect (8083) con Debezium MySQL y Aiven JDBC y S3:
+#                    receta cdc (Bloque 3, sesión 3) e integrador
+#   schema-registry  Apicurio Registry, API compatible con Confluent (8084), opcional
+#
+# Listeners (como en la página publicada de Kafka):
+#   PLAINTEXT  kafka:9092       desde los contenedores de la red bigdata
+#                               (spark-lab, lab, kafka-connect, kafka-ui)
+#   EXTERNAL   localhost:9094   desde el host (en el clúster: 9094, 9095 y 9096)
+#   CONTROLLER :9093            quórum KRaft, solo interno
+#
+# kafka y kafka-1 ocupan el mismo puerto del host (9094): los perfiles kafka y
+# kafka-cluster no se levantan a la vez. kafka-ui publica el 8085 y no el 8081
+# de los apuntes publicados: el 8081 es el de la documentación de dbt del nodo
+# lab, y así kafka-ui y lab pueden ir a la vez.
+# =============================================================================
+
+# --- Perfiles ----------------------------------------------------------------
+# kafka: broker único. Lo usan todas las recetas del Bloque 3 salvo kafka-cluster.
+x-perfiles-kafka: &perfiles-kafka
+  [kafka, kafka-connect, cdc, streaming, nifi, integrador]
+# Kafka Connect (Debezium y Aiven): sesión de CDC y proyecto integrador
+x-perfiles-kafka-connect: &perfiles-kafka-connect
+  [kafka-connect, cdc, integrador]
+x-perfiles-kafka-cluster: &perfiles-kafka-cluster
+  [kafka-cluster]
+# kafka-ui: con los perfiles de Kafka de los apuntes, nifi y cdc (ver topics y conectores);
+# no con streaming ni integrador (memoria)
+x-perfiles-kafka-ui: &perfiles-kafka-ui
+  [kafka, kafka-cluster, kafka-ui, nifi, cdc]
+
+# Configuración común de los brokers
+x-kafka-common: &kafka-common
+  image: ${KAFKA_IMAGE}
+  mem_limit: 1g
+  healthcheck:
+    test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+    interval: 15s
+    timeout: 10s
+    retries: 10
+    start_period: 20s
+  networks: [bigdata]
+
+x-kafka-env: &kafka-env
+  KAFKA_PROCESS_ROLES: broker,controller
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+  KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  KAFKA_NUM_PARTITIONS: 3
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+  KAFKA_LOG_DIRS: /var/lib/kafka/data
+  # Heap acotado (por defecto, 1 GB)
+  KAFKA_HEAP_OPTS: ${KAFKA_HEAP_OPTS}
+
+services:
+
+  # =========================================================================
+  # BROKER ÚNICO
+  # =========================================================================
+  kafka:
+    <<: *kafka-common
+    container_name: iabd-de-kafka
+    hostname: kafka
+    extra_hosts:
+      - "kafka:127.0.0.1"
+    profiles: *perfiles-kafka
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 1
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+    ports:
+      - "9094:9094"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+
+  # =========================================================================
+  # CLÚSTER DE 3 NODOS (quórum de 3: aguanta la caída de uno)
+  # =========================================================================
+  kafka-1:
+    <<: *kafka-common
+    container_name: iabd-de-kafka-1
+    hostname: kafka-1
+    extra_hosts:
+      - "kafka-1:127.0.0.1"
+    profiles: *perfiles-kafka-cluster
+    environment: &kafka-cluster-env
+      <<: *kafka-env
+      KAFKA_NODE_ID: 1
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-1:9092,EXTERNAL://localhost:9094
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 2
+      KAFKA_MIN_INSYNC_REPLICAS: 2
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+    ports:
+      - "9094:9094"
+    volumes:
+      - kafka_1_data:/var/lib/kafka/data
+
+  kafka-2:
+    <<: *kafka-common
+    container_name: iabd-de-kafka-2
+    hostname: kafka-2
+    extra_hosts:
+      - "kafka-2:127.0.0.1"
+    profiles: *perfiles-kafka-cluster
+    environment:
+      <<: *kafka-cluster-env
+      KAFKA_NODE_ID: 2
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:9092,EXTERNAL://localhost:9095
+    ports:
+      - "9095:9094"
+    volumes:
+      - kafka_2_data:/var/lib/kafka/data
+
+  kafka-3:
+    <<: *kafka-common
+    container_name: iabd-de-kafka-3
+    hostname: kafka-3
+    extra_hosts:
+      - "kafka-3:127.0.0.1"
+    profiles: *perfiles-kafka-cluster
+    environment:
+      <<: *kafka-cluster-env
+      KAFKA_NODE_ID: 3
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:9092,EXTERNAL://localhost:9096
+    ports:
+      - "9096:9094"
+    volumes:
+      - kafka_3_data:/var/lib/kafka/data
+
+  # =========================================================================
+  # KAFKA-UI: los dos clústeres preconfigurados. Verás uno sano (el que esté
+  # levantado) y otro desconectado: es lo esperado.
+  # Imagen fijada a la última versión publicada de provectuslabs (v0.7.2, abril
+  # de 2024; el proyecto ya no se mantiene). El fork mantenido es kafbat/kafka-ui.
+  # =========================================================================
+  kafka-ui:
+    image: ${KAFKA_UI_IMAGE}
+    container_name: iabd-de-kafka-ui
+    hostname: kafka-ui
+    profiles: *perfiles-kafka-ui
+    environment:
+      KAFKA_CLUSTERS_0_NAME: single
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      # Pestaña de Kafka Connect del broker único (receta cdc)
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_NAME: connect
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS: http://kafka-connect:8083
+      KAFKA_CLUSTERS_1_NAME: cluster
+      KAFKA_CLUSTERS_1_BOOTSTRAPSERVERS: kafka-1:9092,kafka-2:9092,kafka-3:9092
+      JAVA_OPTS: "-Xmx256m"
+    ports:
+      - "8085:8080"   # no 8081: es el de la documentación de dbt (lab)
+    mem_limit: 512m
+    networks: [bigdata]
+
+  # =========================================================================
+  # KAFKA CONNECT: CDC con Debezium y conectores de Aiven (Bloque 3, sesión 3)
+  # Imagen propia (./kafka-connect) con Debezium MySQL, Aiven JDBC y Aiven S3.
+  # Los conectores de ejemplo están en ./kafka/connectors y se registran con:
+  #   docker compose exec kafka-connect sh -c 'jq .config /opt/kafka/connectors/debezium-retail.json \
+  #     | curl -s -X PUT -H "Content-Type: application/json" --data @- \
+  #       localhost:8083/connectors/debezium-retail/config'
+  # Sus credenciales se leen del entorno con ${env:...} (EnvVarConfigProvider).
+  # =========================================================================
+  kafka-connect:
+    build:
+      context: ./kafka-connect
+      args:
+        KAFKA_IMAGE: ${KAFKA_IMAGE}
+        DEBEZIUM_VERSION: ${DEBEZIUM_VERSION}
+        AIVEN_JDBC_VERSION: ${AIVEN_JDBC_VERSION}
+        AIVEN_S3_VERSION: ${AIVEN_S3_VERSION}
+    image: iabd-de-kafka-connect:${DEBEZIUM_VERSION}
+    container_name: iabd-de-kafka-connect
+    hostname: kafka-connect
+    profiles: *perfiles-kafka-connect
+    command: ["/opt/kafka/bin/connect-distributed.sh", "/opt/kafka/config/connect-distributed.properties"]
+    environment:
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+      # Credenciales que usan los conectores (${env:...})
+      DEBEZIUM_USER: ${DEBEZIUM_USER}
+      DEBEZIUM_PASSWORD: ${DEBEZIUM_PASSWORD}
+      RETAIL_USER: ${RETAIL_USER}
+      RETAIL_PASSWORD: ${RETAIL_PASSWORD}
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+    volumes:
+      - ./kafka/connect-distributed.properties:/opt/kafka/config/connect-distributed.properties:ro
+      - ./kafka/connectors:/opt/kafka/connectors:ro
+      - ./kafka/connect-plugins:/opt/kafka/plugins
+    ports:
+      - "8083:8083"   # API REST de Kafka Connect
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8083/ > /dev/null || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks: [bigdata]
+
+  # =========================================================================
+  # SCHEMA REGISTRY (opcional): Apicurio Registry, licencia Apache 2.0, con la
+  # API compatible con Confluent en /apis/ccompat/v7. Para confluent-kafka:
+  #   SchemaRegistryClient({"url": "http://schema-registry:8080/apis/ccompat/v7"})
+  # Almacenamiento en memoria: los esquemas se pierden al recrear el contenedor.
+  #   docker compose --profile cdc --profile schema-registry up -d
+  # =========================================================================
+  schema-registry:
+    image: ${APICURIO_IMAGE}
+    container_name: iabd-de-schema-registry
+    hostname: schema-registry
+    profiles: [schema-registry]
+    environment:
+      JAVA_OPTS_APPEND: "-Xms128m -Xmx384m"
+    ports:
+      - "8084:8080"   # http://localhost:8084/apis/ccompat/v7
+    mem_limit: 640m
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/8080'"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    networks: [bigdata]
+
+networks:
+  bigdata:
+    name: bigdata
+
+volumes:
+  kafka_data:
+  kafka_1_data:
+  kafka_2_data:
+  kafka_3_data:
