@@ -22,13 +22,24 @@ ok()    { echo "[OK]    $*"; }
 fallo() { echo "[FALLO] $*"; FALLOS=$((FALLOS + 1)); }
 
 # --- 1. Token ---------------------------------------------------------------
-TOKEN=$(curl -sk -X POST "${API}/access/token" \
-  --data-urlencode "username=${SINGLE_USER_CREDENTIALS_USERNAME}" \
-  --data-urlencode "password=${SINGLE_USER_CREDENTIALS_PASSWORD}")
-if [ -n "$TOKEN" ] && [ "${#TOKEN}" -gt 20 ]; then
+# El healthcheck da el contenedor por sano en cuanto el puerto responde, pero la
+# API puede tardar algo más en estar lista: se reintenta durante 3 minutos.
+# El código HTTP y el de salida de curl se guardan para el diagnóstico.
+for intento in $(seq 1 36); do
+  RESP=$(curl -sk -w '\n%{http_code}' -X POST "${API}/access/token" \
+    --data-urlencode "username=${SINGLE_USER_CREDENTIALS_USERNAME}" \
+    --data-urlencode "password=${SINGLE_USER_CREDENTIALS_PASSWORD}")
+  CURL_RC=$?
+  HTTP=$(echo "$RESP" | tail -n 1)
+  TOKEN=$(echo "$RESP" | sed '$d')
+  case "$HTTP" in 200|201) break ;; esac
+  sleep 5
+done
+if [ "${#TOKEN}" -gt 20 ] && { [ "$HTTP" = "201" ] || [ "$HTTP" = "200" ]; }; then
   ok "token obtenido para ${SINGLE_USER_CREDENTIALS_USERNAME}"
 else
-  fallo "no se pudo obtener el token: ${TOKEN}"; exit 1
+  fallo "no se pudo obtener el token (curl ${CURL_RC}, HTTP ${HTTP:-ninguno}) en ${API}/access/token: ${TOKEN}"
+  exit 1
 fi
 AUTH=(-H "Authorization: Bearer ${TOKEN}")
 
