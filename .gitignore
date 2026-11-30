@@ -25,7 +25,6 @@ workspace/nifi/*
 # Se versionan los DAG del stack; los propios se quedan fuera.
 airflow/dags/*
 !airflow/dags/hola_airflow.py
-!airflow/dags/retail_elt.py
 airflow/logs/*
 !airflow/logs/.gitkeep
 airflow/plugins/*
