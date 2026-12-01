@@ -20,6 +20,9 @@
 # primera vez que se levanta su receta: esa vez tarda más.
 # =============================================================================
 set -u
+# En Git Bash (Windows), que no convierta las rutas /opt/... de los comandos
+# que se ejecutan dentro de los contenedores en rutas de Windows.
+export MSYS_NO_PATHCONV=1
 
 PROYECTO=iabd-de
 ESPERA=${ESPERA:-45}        # segundos de asentamiento tras quedar sano

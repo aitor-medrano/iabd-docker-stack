@@ -15,6 +15,9 @@
 #   5. Deja el pedido 1 como estaba (ese segundo cambio también llega al topic).
 # Termina con código 0 si el cambio llega al topic.
 set -uo pipefail
+# En Git Bash (Windows), que no convierta las rutas /opt/... de los comandos
+# que se ejecutan dentro de los contenedores en rutas de Windows.
+export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/../.." || exit 1
 DC="docker compose"
 FALLOS=0
