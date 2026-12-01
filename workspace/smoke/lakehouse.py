@@ -48,7 +48,7 @@ if cat.table_exists(TABLA):
     cat.purge_table(TABLA)
 datos = pa.table({
     "id_cliente": pa.array([1, 2, 3], pa.int64()),
-    "nombre": pa.array(["Ana", "Luis", "Marta"], pa.string()),
+    "nombre": pa.array(["Marina", "Andreu", "Marta"], pa.string()),
     "ciudad": pa.array(["Elche", "Alicante", "Valencia"], pa.string()),
 })
 tabla = cat.create_table(TABLA, schema=datos.schema)
@@ -69,7 +69,7 @@ con.execute(f"""ATTACH '{WAREHOUSE}' AS lago (TYPE iceberg, SECRET polaris,
                 ENDPOINT '{URI}', ACCESS_DELEGATION_MODE 'none')""")
 print("2) DuckDB lee la tabla:")
 print(con.sql(f"SELECT * FROM lago.{TABLA} ORDER BY id_cliente"))
-con.execute(f"INSERT INTO lago.{TABLA} VALUES (4, 'Pablo', 'Murcia')")
+con.execute(f"INSERT INTO lago.{TABLA} VALUES (4, 'Santi', 'Murcia')")
 
 # --- 3. PyIceberg ve el cambio ----------------------------------------------
 final = cat.load_table(TABLA).scan().to_arrow().sort_by("id_cliente")
@@ -80,13 +80,13 @@ assert final.num_rows == 4, f"Se esperaban 4 filas y hay {final.num_rows}"
 try:
     con.execute(f"""
         MERGE INTO lago.{TABLA} AS t
-        USING (SELECT 2::BIGINT AS id_cliente, 'Luis' AS nombre, 'Elche' AS ciudad) AS s
+        USING (SELECT 2::BIGINT AS id_cliente, 'Andreu' AS nombre, 'Elche' AS ciudad) AS s
         ON t.id_cliente = s.id_cliente
         WHEN MATCHED THEN UPDATE SET ciudad = s.ciudad
         WHEN NOT MATCHED THEN INSERT VALUES (s.id_cliente, s.nombre, s.ciudad)
     """)
     ciudad = con.sql(f"SELECT ciudad FROM lago.{TABLA} WHERE id_cliente = 2").fetchone()[0]
-    print(f"4) MERGE desde DuckDB: correcto (ciudad de Luis = {ciudad})")
+    print(f"4) MERGE desde DuckDB: correcto (ciudad de Andreu = {ciudad})")
 except duckdb.Error as e:
     print(f"4) AVISO: DuckDB no ha podido hacer MERGE sobre Iceberg: {e}")
 
