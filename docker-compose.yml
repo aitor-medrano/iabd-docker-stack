@@ -10,6 +10,7 @@
 #                            Connect con Debezium y Aiven, Schema Registry opcional
 #   compose/nifi.yml         NiFi 2.x
 #   compose/hadoop-hive.yml  HDFS, YARN, Hive Metastore, HiveServer2 y Trino
+#   compose/sdd.yml          nodo sdd: OpenSpec, agentes de código, pytest y DuckDB
 #
 # Nada arranca por defecto: todo va detrás de perfiles. Lo habitual es elegir
 # una RECETA por sesión, que ya arrastra todo lo que necesita:
@@ -37,13 +38,16 @@
 #                        polaris, minio, mysql-retail
 #   spark-airflow        spark + spark-connect + Airflow, sin mongodb   8. Proyecto integrador (tareas Spark
 #                                                                       del DAG, aparte de integrador)
+#   -- Bloque final. Desarrollo guiado por especificaciones --
+#   sdd                  sdd (OpenSpec, OpenCode, Claude Code, pytest)  1 a 9 (proyecto SDD con RAG y tareas
+#                                                                       de Lara)
 #
 #   docker compose --profile fuentes up -d
 #   docker compose --profile fuentes --profile spark-lab up -d      # se combinan repitiendo --profile
 #
 # Perfiles de componente (ajustes finos): minio, lab, mongodb, polaris,
 # spark-lab, spark-connect, airflow, kafka, kafka-ui, kafka-connect,
-# schema-registry (opcional, se añade a cdc), nifi, hadoop, hive.
+# schema-registry (opcional, se añade a cdc), nifi, hadoop, hive, sdd.
 # El perfil all desaparece: el stack entero no cabe en 16 GB.
 #
 # Combinaciones que NO se pueden levantar a la vez (mismo puerto del host):
@@ -77,6 +81,7 @@
 #   integrador           9,5 GB    ~6,5 GB    2,8 GB (si no cabe: heap de NiFi
 #                                                    a 768m y driver de Spark a 1g)
 #   lake                 9,5 GB    ~6 GB      -
+#   sdd                  2,0 GB    ~1 GB      -
 #
 # Las rutas de los ficheros incluidos se resuelven desde esta carpeta
 # (project_directory: .) y sus variables salen de este mismo .env.
@@ -98,6 +103,8 @@ include:
   - path: compose/nifi.yml
     project_directory: .
   - path: compose/hadoop-hive.yml
+    project_directory: .
+  - path: compose/sdd.yml
     project_directory: .
 
 networks:

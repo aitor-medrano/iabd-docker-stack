@@ -20,6 +20,9 @@ workspace/spark/*
 !workspace/nifi/
 workspace/nifi/*
 !workspace/nifi/.gitkeep
+!workspace/sdd/
+workspace/sdd/*
+!workspace/sdd/.gitkeep
 
 # --- Airflow ------------------------------------------------------------------
 # Se versionan los DAG del stack; los propios se quedan fuera.

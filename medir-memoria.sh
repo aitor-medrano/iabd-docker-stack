@@ -43,6 +43,7 @@ RECETAS_TODAS=(
   "nifi"
   "integrador"
   "lake"
+  "sdd"
 )
 if [ $# -gt 0 ]; then RECETAS=("$@"); else RECETAS=("${RECETAS_TODAS[@]}"); fi
 
