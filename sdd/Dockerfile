@@ -14,7 +14,7 @@ FROM python:3.12-slim
 # Versiones del stack: llegan del .env a través del compose (build args).
 ARG DUCKDB_VERSION=1.5.6
 ARG OPENSPEC_VERSION=2.3.0
-ARG OPENCODE_VERSION=1.19.6
+ARG OPENCODE_VERSION=2.4.5
 ARG CLAUDE_CLI_VERSION=2.1.337
 # Claude Code solo funciona con una cuenta de Anthropic: se puede omitir con
 # INSTALAR_CLAUDE_CODE=false
@@ -33,8 +33,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         git curl ca-certificates ripgrep less procps \
     && rm -rf /var/lib/apt/lists/*
 
-# OpenSpec y los agentes, con la versión fijada en el .env
-RUN npm install -g "@fission-ai/openspec@${OPENSPEC_VERSION}" "opencode-ai@${OPENCODE_VERSION}" \
+# OpenSpec y los agentes, con la versión fijada en el .env.
+# OpenCode 2 se publica como @opencode/cli; opencode-ai es la rama 1.x.
+RUN npm install -g "@fission-ai/openspec@${OPENSPEC_VERSION}" "@opencode/cli@${OPENCODE_VERSION}" \
  && if [ "${INSTALAR_CLAUDE_CODE}" = "true" ]; then \
         npm install -g "@anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}" && claude --version; \
     fi \

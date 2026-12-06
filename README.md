@@ -213,11 +213,12 @@ bash medir-memoria.sh
 - **Nodo sdd** (bloque final):
   - El agente de código ejecuta comandos, así que trabaja dentro del contenedor y no en el equipo del alumnado. Corre como el usuario `iabd` (uid 1000), sin privilegios: Claude Code rechaza `--dangerously-skip-permissions` como root, y así el agente no puede tocar el sistema del contenedor.
   - Solo ve `./workspace` (los proyectos van en `workspace/sdd`, que no se versiona) y su carpeta personal, que es el volumen `sdd_home`. Ahí quedan las credenciales de los agentes, que sobreviven a un `down`. No se monta ninguna clave del equipo (`~/.ssh`, `~/.aws`).
-  - Imagen propia (`sdd/Dockerfile`) sobre `python:3.12-slim`, con el binario de Node 22 copiado de la imagen oficial (OpenSpec 2.x necesita Node 22.20 o superior; la construcción falla si no se cumple). OpenSpec, OpenCode y Claude Code se instalan con npm en la versión del `.env`. Claude Code se puede omitir con `INSTALAR_CLAUDE_CODE=false`.
+  - Imagen propia (`sdd/Dockerfile`) sobre `python:3.12-slim`, con el binario de Node 22 copiado de la imagen oficial (OpenSpec 2.x necesita Node 22.20 o superior; la construcción falla si no se cumple). OpenSpec, OpenCode y Claude Code se instalan con npm en la versión del `.env`. OpenCode es la versión 2, que se publica como `@opencode/cli` (el paquete `opencode-ai` es la rama 1.x). Claude Code se puede omitir con `INSTALAR_CLAUDE_CODE=false`.
   - La versión de Claude Code está en `CLAUDE_CLI_VERSION` y no en `CLAUDE_CODE_VERSION`: Claude Code exporta esa variable en su terminal, y Compose daría prioridad a su valor sobre el del `.env`.
-  - Agente por defecto: OpenCode, porque es abierto y admite muchos proveedores, incluidos modelos gratuitos y locales. Con Ollama en el equipo del alumnado, el contenedor lo alcanza en `http://host.docker.internal:11434` (`extra_hosts` con `host-gateway`, para que funcione también en Linux).
+  - Agente por defecto: OpenCode, porque es abierto y admite muchos proveedores, incluidos modelos gratuitos y locales. Con Ollama en el equipo del alumnado, el contenedor lo alcanza en `http://host.docker.internal:11434` (`extra_hosts` con `host-gateway`, para que funcione también en Linux). OpenCode 2 lo busca por defecto en `127.0.0.1`, así que hay que darle esa dirección en `providers.ollama.settings.baseURL` de `~/.config/opencode/opencode.json`, como explica la página del stack en los apuntes.
+  - OpenCode 2 funciona como un servicio en segundo plano al que se conectan la terminal y los demás clientes. Dentro del contenedor arranca solo la primera vez que se usa `opencode`, sin systemd, y guarda su estado en `~/.config`, `~/.local` y `~/.cache` (el volumen `sdd_home`). Lee las *skills* de `.agents/skills/` del proyecto, que es donde las deja `openspec init --scope project`.
   - DuckDB con la versión del nodo `lab` y las extensiones `vss` (HNSW, para el RAG) y `fts` (BM25, para el buscador sin RAG) instaladas en la imagen, en `/opt/duckdb`. `~/.duckdb` es un enlace a esa carpeta, para que estén fuera del volumen `sdd_home`: el volumen solo se copia de la imagen la primera vez, y si guardara las extensiones, al subir la versión de DuckDB seguiría con las antiguas.
-  - Python: pytest, BeautifulSoup y markdownify para la ingesta del HTML de los apuntes, y Flask, FastAPI, httpx, pymongo y mongomock para las tareas de Lara (tests sin MongoDB real).
+  - Python: pytest y pytest-cov (cobertura de ramas como control en la CI), BeautifulSoup y markdownify para la ingesta del HTML de los apuntes, y Flask, FastAPI, httpx, pymongo y mongomock para las tareas de Lara (tests sin MongoDB real).
   - Sin modelo de *embeddings* en la imagen: se añadirá cuando se decida el de la sesión de RAG del Bloque 3, para que el nodo `lab` y el `sdd` usen el mismo.
   - Sin telemetría: `OPENSPEC_TELEMETRY=0` y `DO_NOT_TRACK=1`.
 
@@ -238,8 +239,9 @@ bash medir-memoria.sh
 - Los conectores de Aiven se han descargado de GitHub con las URL del Dockerfile y se ha revisado su contenido. El de JDBC trae `mysql-connector-j-8.4.0.jar`, y las clases coinciden con los JSON. El paquete de Debezium 3.7.1.Final existe en Maven Central.
 - Kafka 4.3.2 trae `EnvVarConfigProvider` y lo deja activado por defecto (comprobado en el código y en la documentación de propiedades del sistema).
 - Nodo sdd, fuera de Docker con Node 22.23.5 y Python 3.13:
-  - `npm install -g` de OpenSpec 2.3.0, OpenCode 1.19.6 y Claude Code 2.1.337, y sus `--version`.
-  - `smoke/sdd.sh` completo hasta DuckDB: versiones, y el ciclo `init` → `new change` → `validate --strict` → pytest → `archive` de OpenSpec.
+  - `npm install -g` de OpenSpec 2.3.0, OpenCode 2.4.5 (`@opencode/cli`) y Claude Code 2.1.337, y sus `--version`.
+  - `smoke/sdd.sh` completo hasta DuckDB: versiones, el ciclo `init` → `new change` → `validate --strict` → pytest → `archive` de OpenSpec, y OpenCode 2.4.5 detectando las siete *skills* de OpenSpec en `.agents/skills/` (con `opencode api GET /api/skill`).
+  - El servicio en segundo plano de OpenCode 2.4.5 arranca solo en Linux sin systemd, y `opencode service stop` lo detiene.
   - Las dependencias de Python de `sdd/requirements.txt` con DuckDB 1.5.6 se instalan juntas.
   - `openspec init --tools opencode --scope project --language es` deja las *skills* en `.agents/skills/` del proyecto; sin `--scope project`, en la carpeta personal.
   - `docker compose config` resuelve `sdd` y `sdd` + `mongodb`.
@@ -289,8 +291,10 @@ bash medir-memoria.sh
 
 ### Bloque final
 
-- Construir la imagen del nodo `sdd` (`docker compose --profile sdd build`) en amd64 y en Apple Silicon (arm64): que existe la etiqueta `node:22.23.5-bookworm-slim` y que `opencode-ai` instala su binario en las dos arquitecturas.
-- Ejecutar `smoke/sdd.sh`, sobre todo el paso 3: la instalación de `vss` y `fts` en la imagen no se ha podido probar sin acceso a `extensions.duckdb.org`.
+- Construir la imagen del nodo `sdd` (`docker compose --profile sdd build`) en amd64 y en Apple Silicon (arm64): que existe la etiqueta `node:22.23.5-bookworm-slim` y que `@opencode/cli` instala su binario en las dos arquitecturas (publica los paquetes `@opencode/cli-linux-x64` y `@opencode/cli-linux-arm64`).
+- Ejecutar `smoke/sdd.sh`, sobre todo el paso 4: la instalación de `vss` y `fts` en la imagen no se ha podido probar sin acceso a `extensions.duckdb.org`.
 - Que el volumen `sdd_home` conserva las credenciales de OpenCode y Claude Code tras un `down` y un `up`.
+- Con un proveedor de modelos conectado en OpenCode 2.4.5: que las *skills* de OpenSpec se pueden invocar desde la terminal (`/openspec-propose`) o pidiéndoselo al agente por su nombre. La API las lista, pero no aparecen en la lista de comandos.
+- Que OpenCode 2.4.5 se conecta al Ollama del equipo con `providers.ollama.settings.baseURL` apuntando a `http://host.docker.internal:11434/v1` (la configuración se acepta, pero no se ha probado con un Ollama real).
 - Con una carpeta del proyecto en Windows (fuera de WSL2): permisos y velocidad de `workspace/sdd` con el usuario `iabd`.
 - Medir `sdd` con `bash medir-memoria.sh sdd` y completar su fila de la tabla de memoria de `docker-compose.yml`.

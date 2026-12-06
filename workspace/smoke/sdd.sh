@@ -7,7 +7,8 @@
 # 1) Versiones de Node, OpenSpec, los agentes, Python y pytest.
 # 2) Un ciclo completo de OpenSpec en un proyecto temporal: init, cambio con
 #    sus cuatro artefactos, validación estricta, test con pytest y archivo.
-# 3) DuckDB con las extensiones vss (índice HNSW) y fts (BM25) horneadas.
+# 3) OpenCode detecta las skills que deja openspec init en .agents/skills.
+# 4) DuckDB con las extensiones vss (índice HNSW) y fts (BM25) horneadas.
 # No necesita red ni cuentas de los agentes, y no deja nada en workspace.
 # =============================================================================
 set -euo pipefail
@@ -16,7 +17,7 @@ echo "1) Versiones"
 node -e "const [M,m]=process.versions.node.split('.').map(Number); if (M<22||(M===22&&m<20)) process.exit(1)"
 echo "   node     $(node --version)"
 echo "   openspec $(openspec --version)"
-echo "   opencode $(opencode --version)"
+echo "   $(opencode --version)"
 if command -v claude >/dev/null; then echo "   claude   $(claude --version)"; else echo "   claude   (no instalado)"; fi
 echo "   python   $(python --version | cut -d' ' -f2), pytest $(python -m pytest --version | cut -d' ' -f2)"
 
@@ -103,7 +104,22 @@ openspec archive saludo --yes >/dev/null
 openspec list --specs | grep -q "saludo.*requirements 1"
 echo "   spec saludo archivada con 1 requisito"
 
-echo "3) DuckDB con vss y fts"
+echo "3) Skills de OpenSpec en OpenCode"
+SK=$(mktemp -d)
+trap 'rm -rf "$TMP" "$SK"; opencode service stop >/dev/null 2>&1 || true' EXIT
+(cd "$SK" && git init -q && openspec init --tools opencode --scope project --language es >/dev/null 2>&1)
+Q="/api/skill?location%5Bdirectory%5D=$(python -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$SK")"
+N=0
+# El servicio de OpenCode carga las skills de una carpeta la primera vez que se le pregunta
+for _ in $(seq 10); do
+    N=$(opencode api GET "$Q" | python -c "import json, sys; print(sum(s['id'].startswith('openspec') for s in json.load(sys.stdin)['data']))")
+    [ "$N" -ge 7 ] && break
+    sleep 1
+done
+[ "$N" -ge 7 ] || { echo "   OpenCode solo ve $N skills de OpenSpec"; exit 1; }
+echo "   OpenCode ve las $N skills de OpenSpec en .agents/skills"
+
+echo "4) DuckDB con vss y fts"
 python - <<'PY'
 import duckdb
 
@@ -125,4 +141,4 @@ assert encontrado == 2, encontrado
 print(f"   duckdb {duckdb.__version__}: HNSW -> trozo {cercano}, BM25 -> trozo {encontrado}")
 PY
 
-echo "OK: el nodo sdd tiene OpenSpec, los agentes, pytest y DuckDB con vss y fts."
+echo "OK: el nodo sdd tiene OpenSpec, los agentes con sus skills, pytest y DuckDB con vss y fts."
