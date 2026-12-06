@@ -1,0 +1,70 @@
+# =============================================================================
+# compose/sdd.yml — Nodo de desarrollo guiado por especificaciones (bloque final)
+#
+#   sdd   OpenSpec, OpenCode (y Claude Code, opcional), pytest y DuckDB con vss
+#         y fts. Sin interfaz web: se entra con `docker compose exec sdd bash`.
+#         Puerto 8000 para las aplicaciones que se prueben desde el navegador
+#         (la API del asistente con RAG, api-lara o la aplicación de captura).
+#
+# El agente de código ejecuta comandos, así que trabaja aquí dentro y no en el
+# equipo del alumnado:
+#   - corre como el usuario iabd (uid 1000), sin privilegios;
+#   - solo ve ./workspace (el proyecto, en /workspace/sdd) y su carpeta personal;
+#   - las credenciales de los agentes (~/.config/opencode, ~/.local/share/opencode,
+#     ~/.claude) viven en el volumen sdd_home y sobreviven a un `down`. No se
+#     monta ninguna clave del equipo (~/.ssh, ~/.aws...).
+#
+# Modelos locales: si el alumnado usa Ollama en su equipo, el contenedor lo
+# alcanza en http://host.docker.internal:11434 (extra_hosts lo hace funcionar
+# también en Linux).
+#
+# Para las tareas de Lara que necesiten MongoDB de verdad (no mongomock), se
+# añade el perfil mongodb: docker compose --profile sdd --profile mongodb up -d
+# =============================================================================
+
+x-perfiles-sdd: &perfiles-sdd
+  [sdd]
+
+services:
+
+  sdd:
+    build:
+      context: ./sdd
+      args:
+        NODE_VERSION: ${NODE_VERSION}
+        DUCKDB_VERSION: ${DUCKDB_VERSION}
+        OPENSPEC_VERSION: ${OPENSPEC_VERSION}
+        OPENCODE_VERSION: ${OPENCODE_VERSION}
+        CLAUDE_CLI_VERSION: ${CLAUDE_CLI_VERSION}
+        INSTALAR_CLAUDE_CODE: ${INSTALAR_CLAUDE_CODE}
+    # La etiqueta lleva las versiones de OpenSpec y de los agentes: si cambian
+    # en el .env, Compose vuelve a construir la imagen.
+    image: iabd-de-sdd:openspec${OPENSPEC_VERSION}-opencode${OPENCODE_VERSION}-claude${CLAUDE_CLI_VERSION}
+    container_name: iabd-de-sdd
+    hostname: sdd
+    profiles: *perfiles-sdd
+    environment:
+      OPENSPEC_TELEMETRY: "0"
+      DO_NOT_TRACK: "1"
+      TZ: Europe/Madrid
+    volumes:
+      - ./workspace:/workspace
+      - sdd_home:/home/iabd
+    ports:
+      - "8000:8000"   # aplicaciones del proyecto (FastAPI, Flask...)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD", "openspec", "--version"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks: [bigdata]
+
+volumes:
+  sdd_home:
+
+networks:
+  bigdata:
+    name: bigdata

@@ -22,7 +22,7 @@ jobs:
           set -e
           for receta in fuentes "fuentes spark-lab" lake elt "lab polaris" orquestacion \
                         spark spark-cluster kafka kafka-cluster cdc "cdc schema-registry" \
-                        nifi streaming integrador spark-airflow; do
+                        nifi streaming integrador spark-airflow sdd "sdd mongodb"; do
             perfiles=""
             for p in $receta; do perfiles="$perfiles --profile $p"; done
             servicios=$(docker compose $perfiles config --services | wc -l)

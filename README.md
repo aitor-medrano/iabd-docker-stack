@@ -1,8 +1,6 @@
 # Stack Docker del curso (IABD)
 
-Un único proyecto Compose (`iabd-de`) dividido en siete ficheros con `include`. Contiene todos los servicios de los apuntes de IABD (<https://aitor-medrano.github.io/iabd/>), de los tres bloques: fuentes (MySQL, MongoDB), MinIO, el lago clásico (HDFS, YARN, Hive y Trino), nodo `lab` (DuckDB, dlt, dbt, PyIceberg), Airflow 3, Polaris (Iceberg), Spark 4.1, Kafka con Kafka Connect y NiFi 2.
-
-> El stack se ha probado en Docker Desktop (Windows) receta a receta: lo comprobado está en "Comprobado en Docker real" y lo que falta, en "Pendiente de verificar en Docker real".
+Un único proyecto Compose (`iabd-de`) dividido en ocho ficheros con `include`. Contiene todos los servicios de los apuntes de IABD (<https://aitor-medrano.github.io/iabd/>), de los tres bloques y del bloque final: fuentes (MySQL, MongoDB), MinIO, el lago clásico (HDFS, YARN, Hive y Trino), nodo `lab` (DuckDB, dlt, dbt, PyIceberg), Airflow 3, Polaris (Iceberg), Spark 4.1, Kafka con Kafka Connect, NiFi 2 y el nodo `sdd` (OpenSpec, agentes de código y pytest) del bloque final.
 
 ## Estructura
 
@@ -21,7 +19,8 @@ iabd-docker-stack/
 │   ├── spark.yml             # spark-lab, spark-connect, spark-master, 2 workers
 │   ├── kafka.yml             # kafka, kafka-1..3, kafka-ui, kafka-connect, schema-registry
 │   ├── nifi.yml              # NiFi 2.x
-│   └── hadoop-hive.yml       # HDFS, YARN, Hive, Trino
+│   ├── hadoop-hive.yml       # HDFS, YARN, Hive, Trino
+│   └── sdd.yml               # nodo sdd del bloque final
 ├── duckdb/                   # imagen del nodo lab
 ├── airflow/                  # imagen de Airflow y DAG (dags/, plugins/, logs/)
 ├── spark/                    # imagen de Spark: Dockerfile, plantilla de spark-defaults.conf
@@ -29,10 +28,12 @@ iabd-docker-stack/
 ├── kafka/                    # configuración del worker de Connect y conectores (connectors/*.json)
 ├── kafka-connect/            # imagen de Kafka Connect: Debezium MySQL, Aiven JDBC y Aiven S3
 ├── nifi/                     # imagen de NiFi: driver de MySQL y NAR de Parquet
+├── sdd/                      # imagen del nodo sdd: Node, OpenSpec, OpenCode, Claude Code, pytest y DuckDB
 ├── hadoop/ hive/ trino/      # configuración del lago clásico (Bloque 1)
 ├── sample-data/              # retail_db (SQL, CSV, Parquet) y catálogo de MongoDB
-└── workspace/                # carpeta de trabajo compartida (lab, spark-lab, Airflow)
+└── workspace/                # carpeta de trabajo compartida (lab, spark-lab, Airflow, sdd)
     ├── iceberg/lago.py       # conexiones a Polaris, MinIO y MySQL para los cuadernos
+    ├── sdd/                  # proyectos del bloque final (no se versionan)
     └── smoke/                # pruebas de humo, una por receta
 ```
 
@@ -65,6 +66,8 @@ iabd-docker-stack/
 | `streaming` | spark + kafka (1 broker), sin mongodb | 6 y 7. Structured Streaming |
 | `integrador` | NiFi, kafka, kafka-connect, spark-lab, Polaris, minio, mysql-retail | 8. Proyecto integrador |
 | `spark-airflow` | spark + spark-connect + Airflow, sin mongodb | 8. Proyecto integrador (tareas Spark del DAG, aparte de `integrador`) |
+| **Bloque final. Desarrollo guiado por especificaciones** | | |
+| `sdd` | sdd (OpenSpec, OpenCode, Claude Code, pytest, DuckDB con vss y fts) | 1 a 9: proyecto SDD con RAG y tareas de Lara (con `--profile mongodb` si la aplicación de captura necesita MongoDB) |
 
 La sesión 8 del Bloque 2 (Databricks y Delta) no usa el stack.
 
@@ -98,6 +101,7 @@ No se pueden levantar a la vez: `spark-cluster` y `lake` (puerto 8080), y `kafka
 | `kafka-connect` | 8083 | API REST de Kafka Connect |
 | `schema-registry` | 8084 | Opcional: `http://localhost:8084/apis/ccompat/v7` |
 | `nifi` | 8443 | `https://localhost:8443/nifi`, `nifi`/`nifinifinifi` (certificado autofirmado) |
+| `sdd` | 8000 | Sin interfaz propia: se entra con `docker compose exec sdd bash`. El 8000 es para las aplicaciones del proyecto (FastAPI, Flask) |
 
 Los puertos del Bloque 1 no cambian.
 
@@ -136,6 +140,10 @@ docker compose exec nifi bash /workspace/smoke/nifi.sh
 # 7. CDC: un UPDATE en retail_db.orders llega a Kafka con Debezium (se lanza desde el host)
 docker compose --profile cdc up -d
 bash workspace/smoke/cdc.sh
+
+# 8. Nodo sdd: OpenSpec (init, cambio, validate --strict, archive), pytest y DuckDB con vss y fts
+docker compose --profile sdd up -d
+docker compose exec sdd bash /workspace/smoke/sdd.sh
 
 # Memoria en reposo de todas las recetas, una tras otra (Git Bash o WSL en Windows)
 bash medir-memoria.sh
@@ -202,6 +210,16 @@ bash medir-memoria.sh
     - Todos los servicios de larga duración tienen *healthcheck*.
   - El catálogo `iceberg` de Trino contra Polaris es opcional y está en `trino/catalog-opcional/`. Si estuviera en `catalog/`, Trino no arrancaría con `lake` cuando Polaris no está levantado.
 - **MongoDB**: el catálogo de `sample-data/mongo/` se ha regenerado a partir de los CSV de tu `retail_db` y es idéntico byte a byte al entregado antes.
+- **Nodo sdd** (bloque final):
+  - El agente de código ejecuta comandos, así que trabaja dentro del contenedor y no en el equipo del alumnado. Corre como el usuario `iabd` (uid 1000), sin privilegios: Claude Code rechaza `--dangerously-skip-permissions` como root, y así el agente no puede tocar el sistema del contenedor.
+  - Solo ve `./workspace` (los proyectos van en `workspace/sdd`, que no se versiona) y su carpeta personal, que es el volumen `sdd_home`. Ahí quedan las credenciales de los agentes, que sobreviven a un `down`. No se monta ninguna clave del equipo (`~/.ssh`, `~/.aws`).
+  - Imagen propia (`sdd/Dockerfile`) sobre `python:3.12-slim`, con el binario de Node 22 copiado de la imagen oficial (OpenSpec 2.x necesita Node 22.20 o superior; la construcción falla si no se cumple). OpenSpec, OpenCode y Claude Code se instalan con npm en la versión del `.env`. Claude Code se puede omitir con `INSTALAR_CLAUDE_CODE=false`.
+  - La versión de Claude Code está en `CLAUDE_CLI_VERSION` y no en `CLAUDE_CODE_VERSION`: Claude Code exporta esa variable en su terminal, y Compose daría prioridad a su valor sobre el del `.env`.
+  - Agente por defecto: OpenCode, porque es abierto y admite muchos proveedores, incluidos modelos gratuitos y locales. Con Ollama en el equipo del alumnado, el contenedor lo alcanza en `http://host.docker.internal:11434` (`extra_hosts` con `host-gateway`, para que funcione también en Linux).
+  - DuckDB con la versión del nodo `lab` y las extensiones `vss` (HNSW, para el RAG) y `fts` (BM25, para el buscador sin RAG) instaladas en la imagen, en `/opt/duckdb`. `~/.duckdb` es un enlace a esa carpeta, para que estén fuera del volumen `sdd_home`: el volumen solo se copia de la imagen la primera vez, y si guardara las extensiones, al subir la versión de DuckDB seguiría con las antiguas.
+  - Python: pytest, BeautifulSoup y markdownify para la ingesta del HTML de los apuntes, y Flask, FastAPI, httpx, pymongo y mongomock para las tareas de Lara (tests sin MongoDB real).
+  - Sin modelo de *embeddings* en la imagen: se añadirá cuando se decida el de la sesión de RAG del Bloque 3, para que el nodo `lab` y el `sdd` usen el mismo.
+  - Sin telemetría: `OPENSPEC_TELEMETRY=0` y `DO_NOT_TRACK=1`.
 
 ## Comprobado fuera de Docker
 
@@ -219,6 +237,12 @@ bash medir-memoria.sh
 - `smoke/cdc.sh` se ha ejecutado con un `docker` simulado: las comillas de los `mysql -e` y de las llamadas a la API de Connect funcionan.
 - Los conectores de Aiven se han descargado de GitHub con las URL del Dockerfile y se ha revisado su contenido. El de JDBC trae `mysql-connector-j-8.4.0.jar`, y las clases coinciden con los JSON. El paquete de Debezium 3.7.1.Final existe en Maven Central.
 - Kafka 4.3.2 trae `EnvVarConfigProvider` y lo deja activado por defecto (comprobado en el código y en la documentación de propiedades del sistema).
+- Nodo sdd, fuera de Docker con Node 22.23.5 y Python 3.13:
+  - `npm install -g` de OpenSpec 2.3.0, OpenCode 1.19.6 y Claude Code 2.1.337, y sus `--version`.
+  - `smoke/sdd.sh` completo hasta DuckDB: versiones, y el ciclo `init` → `new change` → `validate --strict` → pytest → `archive` de OpenSpec.
+  - Las dependencias de Python de `sdd/requirements.txt` con DuckDB 1.5.6 se instalan juntas.
+  - `openspec init --tools opencode --scope project --language es` deja las *skills* en `.agents/skills/` del proyecto; sin `--scope project`, en la carpeta personal.
+  - `docker compose config` resuelve `sdd` y `sdd` + `mongodb`.
 - NiFi 2.12.0, en su código fuente: nombres de las variables de la imagen (`SINGLE_USER_CREDENTIALS_*`, `NIFI_WEB_PROXY_HOST`, `NIFI_JVM_HEAP_*`, `NIFI_SENSITIVE_PROPS_KEY`), clases de los procesadores y servicios, y los endpoints de la API que usa la prueba de humo. Los NAR de Parquet 2.12.0 existen en Maven Central.
 
 ## Comprobado en Docker real (26 nov, Windows + Docker Desktop)
@@ -262,3 +286,11 @@ bash medir-memoria.sh
 - `streaming`: `smoke/streaming.py`.
 - `spark-airflow`: `smoke/spark_connect.py` desde el scheduler de Airflow.
 - `integrador`: medir la memoria con trabajo real (límite 9,5 GB, estimado ~6,5 GB; en reposo, 2,8 GB). Si se pasa, lo primero es bajar el heap de NiFi a 768m o `SPARK_DRIVER_MEMORY` de `spark-lab` a 1g.
+
+### Bloque final
+
+- Construir la imagen del nodo `sdd` (`docker compose --profile sdd build`) en amd64 y en Apple Silicon (arm64): que existe la etiqueta `node:22.23.5-bookworm-slim` y que `opencode-ai` instala su binario en las dos arquitecturas.
+- Ejecutar `smoke/sdd.sh`, sobre todo el paso 3: la instalación de `vss` y `fts` en la imagen no se ha podido probar sin acceso a `extensions.duckdb.org`.
+- Que el volumen `sdd_home` conserva las credenciales de OpenCode y Claude Code tras un `down` y un `up`.
+- Con una carpeta del proyecto en Windows (fuera de WSL2): permisos y velocidad de `workspace/sdd` con el usuario `iabd`.
+- Medir `sdd` con `bash medir-memoria.sh sdd` y completar su fila de la tabla de memoria de `docker-compose.yml`.

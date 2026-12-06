@@ -1,0 +1,574 @@
+From 101c399983cf6c5f84f408613ff8364b0c09517b Mon Sep 17 00:00:00 2001
+From: Aitor Medrano <aitor@example.invalid>
+Date: Sun, 6 Dec 2026 10:34:25 +0100
+Subject: [PATCH] =?UTF-8?q?Receta=20sdd=20para=20el=20bloque=20final:=20Op?=
+ =?UTF-8?q?enSpec,=20agentes=20de=20c=C3=B3digo,=20pytest=20y=20DuckDB?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Nodo sdd (compose/sdd.yml, imagen en sdd/) con Node 22, OpenSpec 2.3.0,
+OpenCode 1.19.6 y Claude Code 2.1.337 (opcional), pytest, DuckDB con vss y fts
+y las bibliotecas de las tareas de Lara. El agente trabaja dentro del
+contenedor como usuario sin privilegios y solo ve workspace.
+
+Prueba de humo workspace/smoke/sdd.sh, receta en la CI y en medir-memoria.sh,
+y documentación en el README.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KfydrtpxBQkcG8uUC5E7XF
+---
+ .env                          |  13 ++++
+ .github/workflows/validar.yml |   2 +-
+ .gitignore                    |   3 +
+ README.md                     |  40 ++++++++++-
+ compose/sdd.yml               |  70 +++++++++++++++++++
+ docker-compose.yml            |   9 ++-
+ medir-memoria.sh              |   1 +
+ sdd/Dockerfile                |  72 +++++++++++++++++++
+ sdd/requirements.txt          |  20 ++++++
+ workspace/sdd/.gitkeep        |   0
+ workspace/smoke/sdd.sh        | 128 ++++++++++++++++++++++++++++++++++
+ 11 files changed, 353 insertions(+), 5 deletions(-)
+ create mode 100644 compose/sdd.yml
+ create mode 100644 sdd/Dockerfile
+ create mode 100644 sdd/requirements.txt
+ create mode 100644 workspace/sdd/.gitkeep
+ create mode 100755 workspace/smoke/sdd.sh
+
+diff --git a/.env b/.env
+index c00dd92..3424528 100644
+--- a/.env
++++ b/.env
+@@ -96,6 +96,19 @@ NIFI_PASSWORD=nifinifinifi
+ # Clave con la que NiFi cifra las contraseñas guardadas en los flujos (>= 12)
+ NIFI_SENSITIVE_PROPS_KEY=iabd-nifi-sensitive-key
+ 
++# Desarrollo guiado por especificaciones (bloque final, imagen propia en ./sdd)
++# OpenSpec 2.x necesita Node >= 22.20. Desde la 2.0 sus comandos del agente son
++# skills (openspec-propose, openspec-apply-change...), no /opsx:*.
++NODE_VERSION=22.23.5
++OPENSPEC_VERSION=2.3.0
++# Agente por defecto: OpenCode (abierto, admite muchos proveedores y modelos locales)
++OPENCODE_VERSION=1.19.6
++# Claude Code: necesita una cuenta de Anthropic. false para no instalarlo
++# No se llama CLAUDE_CODE_VERSION porque Claude Code exporta esa variable en su
++# terminal, y Compose daría prioridad a su valor sobre el de este fichero.
++CLAUDE_CLI_VERSION=2.1.337
++INSTALAR_CLAUDE_CODE=true
++
+ # Airflow (orquestacion)
+ AIRFLOW_VERSION=3.4.0
+ AIRFLOW_UID=50000
+diff --git a/.github/workflows/validar.yml b/.github/workflows/validar.yml
+index c69c3df..09f9204 100644
+--- a/.github/workflows/validar.yml
++++ b/.github/workflows/validar.yml
+@@ -22,7 +22,7 @@ jobs:
+           set -e
+           for receta in fuentes "fuentes spark-lab" lake elt "lab polaris" orquestacion \
+                         spark spark-cluster kafka kafka-cluster cdc "cdc schema-registry" \
+-                        nifi streaming integrador spark-airflow; do
++                        nifi streaming integrador spark-airflow sdd "sdd mongodb"; do
+             perfiles=""
+             for p in $receta; do perfiles="$perfiles --profile $p"; done
+             servicios=$(docker compose $perfiles config --services | wc -l)
+diff --git a/.gitignore b/.gitignore
+index 22ada37..b5c6e95 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -20,6 +20,9 @@ workspace/spark/*
+ !workspace/nifi/
+ workspace/nifi/*
+ !workspace/nifi/.gitkeep
++!workspace/sdd/
++workspace/sdd/*
++!workspace/sdd/.gitkeep
+ 
+ # --- Airflow ------------------------------------------------------------------
+ # Se versionan los DAG del stack; los propios se quedan fuera.
+diff --git a/README.md b/README.md
+index 83bca8e..54fc4ac 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+ # Stack Docker del curso (IABD)
+ 
+-Un único proyecto Compose (`iabd-de`) dividido en siete ficheros con `include`. Contiene todos los servicios de los apuntes de IABD (<https://aitor-medrano.github.io/iabd/>), de los tres bloques: fuentes (MySQL, MongoDB), MinIO, el lago clásico (HDFS, YARN, Hive y Trino), nodo `lab` (DuckDB, dlt, dbt, PyIceberg), Airflow 3, Polaris (Iceberg), Spark 4.1, Kafka con Kafka Connect y NiFi 2.
++Un único proyecto Compose (`iabd-de`) dividido en ocho ficheros con `include`. Contiene todos los servicios de los apuntes de IABD (<https://aitor-medrano.github.io/iabd/>), de los tres bloques y del bloque final: fuentes (MySQL, MongoDB), MinIO, el lago clásico (HDFS, YARN, Hive y Trino), nodo `lab` (DuckDB, dlt, dbt, PyIceberg), Airflow 3, Polaris (Iceberg), Spark 4.1, Kafka con Kafka Connect, NiFi 2 y el nodo `sdd` (OpenSpec, agentes de código y pytest) del bloque final.
+ 
+ > El stack se ha probado en Docker Desktop (Windows) receta a receta: lo comprobado está en "Comprobado en Docker real" y lo que falta, en "Pendiente de verificar en Docker real".
+ 
+@@ -21,7 +21,8 @@ iabd-docker-stack/
+ │   ├── spark.yml             # spark-lab, spark-connect, spark-master, 2 workers
+ │   ├── kafka.yml             # kafka, kafka-1..3, kafka-ui, kafka-connect, schema-registry
+ │   ├── nifi.yml              # NiFi 2.x
+-│   └── hadoop-hive.yml       # HDFS, YARN, Hive, Trino
++│   ├── hadoop-hive.yml       # HDFS, YARN, Hive, Trino
++│   └── sdd.yml               # nodo sdd del bloque final
+ ├── duckdb/                   # imagen del nodo lab
+ ├── airflow/                  # imagen de Airflow y DAG (dags/, plugins/, logs/)
+ ├── spark/                    # imagen de Spark: Dockerfile, plantilla de spark-defaults.conf
+@@ -29,10 +30,12 @@ iabd-docker-stack/
+ ├── kafka/                    # configuración del worker de Connect y conectores (connectors/*.json)
+ ├── kafka-connect/            # imagen de Kafka Connect: Debezium MySQL, Aiven JDBC y Aiven S3
+ ├── nifi/                     # imagen de NiFi: driver de MySQL y NAR de Parquet
++├── sdd/                      # imagen del nodo sdd: Node, OpenSpec, OpenCode, Claude Code, pytest y DuckDB
+ ├── hadoop/ hive/ trino/      # configuración del lago clásico (Bloque 1)
+ ├── sample-data/              # retail_db (SQL, CSV, Parquet) y catálogo de MongoDB
+-└── workspace/                # carpeta de trabajo compartida (lab, spark-lab, Airflow)
++└── workspace/                # carpeta de trabajo compartida (lab, spark-lab, Airflow, sdd)
+     ├── iceberg/lago.py       # conexiones a Polaris, MinIO y MySQL para los cuadernos
++    ├── sdd/                  # proyectos del bloque final (no se versionan)
+     └── smoke/                # pruebas de humo, una por receta
+ ```
+ 
+@@ -65,6 +68,8 @@ iabd-docker-stack/
+ | `streaming` | spark + kafka (1 broker), sin mongodb | 6 y 7. Structured Streaming |
+ | `integrador` | NiFi, kafka, kafka-connect, spark-lab, Polaris, minio, mysql-retail | 8. Proyecto integrador |
+ | `spark-airflow` | spark + spark-connect + Airflow, sin mongodb | 8. Proyecto integrador (tareas Spark del DAG, aparte de `integrador`) |
++| **Bloque final. Desarrollo guiado por especificaciones** | | |
++| `sdd` | sdd (OpenSpec, OpenCode, Claude Code, pytest, DuckDB con vss y fts) | 1 a 9: proyecto SDD con RAG y tareas de Lara (con `--profile mongodb` si la aplicación de captura necesita MongoDB) |
+ 
+ La sesión 8 del Bloque 2 (Databricks y Delta) no usa el stack.
+ 
+@@ -98,6 +103,7 @@ No se pueden levantar a la vez: `spark-cluster` y `lake` (puerto 8080), y `kafka
+ | `kafka-connect` | 8083 | API REST de Kafka Connect |
+ | `schema-registry` | 8084 | Opcional: `http://localhost:8084/apis/ccompat/v7` |
+ | `nifi` | 8443 | `https://localhost:8443/nifi`, `nifi`/`nifinifinifi` (certificado autofirmado) |
++| `sdd` | 8000 | Sin interfaz propia: se entra con `docker compose exec sdd bash`. El 8000 es para las aplicaciones del proyecto (FastAPI, Flask) |
+ 
+ Los puertos del Bloque 1 no cambian.
+ 
+@@ -137,6 +143,10 @@ docker compose exec nifi bash /workspace/smoke/nifi.sh
+ docker compose --profile cdc up -d
+ bash workspace/smoke/cdc.sh
+ 
++# 8. Nodo sdd: OpenSpec (init, cambio, validate --strict, archive), pytest y DuckDB con vss y fts
++docker compose --profile sdd up -d
++docker compose exec sdd bash /workspace/smoke/sdd.sh
++
+ # Memoria en reposo de todas las recetas, una tras otra (Git Bash o WSL en Windows)
+ bash medir-memoria.sh
+ ```
+@@ -202,6 +212,16 @@ bash medir-memoria.sh
+     - Todos los servicios de larga duración tienen *healthcheck*.
+   - El catálogo `iceberg` de Trino contra Polaris es opcional y está en `trino/catalog-opcional/`. Si estuviera en `catalog/`, Trino no arrancaría con `lake` cuando Polaris no está levantado.
+ - **MongoDB**: el catálogo de `sample-data/mongo/` se ha regenerado a partir de los CSV de tu `retail_db` y es idéntico byte a byte al entregado antes.
++- **Nodo sdd** (bloque final):
++  - El agente de código ejecuta comandos, así que trabaja dentro del contenedor y no en el equipo del alumnado. Corre como el usuario `iabd` (uid 1000), sin privilegios: Claude Code rechaza `--dangerously-skip-permissions` como root, y así el agente no puede tocar el sistema del contenedor.
++  - Solo ve `./workspace` (los proyectos van en `workspace/sdd`, que no se versiona) y su carpeta personal, que es el volumen `sdd_home`. Ahí quedan las credenciales de los agentes, que sobreviven a un `down`. No se monta ninguna clave del equipo (`~/.ssh`, `~/.aws`).
++  - Imagen propia (`sdd/Dockerfile`) sobre `python:3.12-slim`, con el binario de Node 22 copiado de la imagen oficial (OpenSpec 2.x necesita Node 22.20 o superior; la construcción falla si no se cumple). OpenSpec, OpenCode y Claude Code se instalan con npm en la versión del `.env`. Claude Code se puede omitir con `INSTALAR_CLAUDE_CODE=false`.
++  - La versión de Claude Code está en `CLAUDE_CLI_VERSION` y no en `CLAUDE_CODE_VERSION`: Claude Code exporta esa variable en su terminal, y Compose daría prioridad a su valor sobre el del `.env`.
++  - Agente por defecto: OpenCode, porque es abierto y admite muchos proveedores, incluidos modelos gratuitos y locales. Con Ollama en el equipo del alumnado, el contenedor lo alcanza en `http://host.docker.internal:11434` (`extra_hosts` con `host-gateway`, para que funcione también en Linux).
++  - DuckDB con la versión del nodo `lab` y las extensiones `vss` (HNSW, para el RAG) y `fts` (BM25, para el buscador sin RAG) instaladas en la imagen, en `/opt/duckdb`. `~/.duckdb` es un enlace a esa carpeta, para que estén fuera del volumen `sdd_home`: el volumen solo se copia de la imagen la primera vez, y si guardara las extensiones, al subir la versión de DuckDB seguiría con las antiguas.
++  - Python: pytest, BeautifulSoup y markdownify para la ingesta del HTML de los apuntes, y Flask, FastAPI, httpx, pymongo y mongomock para las tareas de Lara (tests sin MongoDB real).
++  - Sin modelo de *embeddings* en la imagen: se añadirá cuando se decida el de la sesión de RAG del Bloque 3, para que el nodo `lab` y el `sdd` usen el mismo.
++  - Sin telemetría: `OPENSPEC_TELEMETRY=0` y `DO_NOT_TRACK=1`.
+ 
+ ## Comprobado fuera de Docker
+ 
+@@ -219,6 +239,12 @@ bash medir-memoria.sh
+ - `smoke/cdc.sh` se ha ejecutado con un `docker` simulado: las comillas de los `mysql -e` y de las llamadas a la API de Connect funcionan.
+ - Los conectores de Aiven se han descargado de GitHub con las URL del Dockerfile y se ha revisado su contenido. El de JDBC trae `mysql-connector-j-8.4.0.jar`, y las clases coinciden con los JSON. El paquete de Debezium 3.7.1.Final existe en Maven Central.
+ - Kafka 4.3.2 trae `EnvVarConfigProvider` y lo deja activado por defecto (comprobado en el código y en la documentación de propiedades del sistema).
++- Nodo sdd, fuera de Docker con Node 22.23.5 y Python 3.13:
++  - `npm install -g` de OpenSpec 2.3.0, OpenCode 1.19.6 y Claude Code 2.1.337, y sus `--version`.
++  - `smoke/sdd.sh` completo hasta DuckDB: versiones, y el ciclo `init` → `new change` → `validate --strict` → pytest → `archive` de OpenSpec.
++  - Las dependencias de Python de `sdd/requirements.txt` con DuckDB 1.5.6 se instalan juntas.
++  - `openspec init --tools opencode --scope project --language es` deja las *skills* en `.agents/skills/` del proyecto; sin `--scope project`, en la carpeta personal.
++  - `docker compose config` resuelve `sdd` y `sdd` + `mongodb`.
+ - NiFi 2.12.0, en su código fuente: nombres de las variables de la imagen (`SINGLE_USER_CREDENTIALS_*`, `NIFI_WEB_PROXY_HOST`, `NIFI_JVM_HEAP_*`, `NIFI_SENSITIVE_PROPS_KEY`), clases de los procesadores y servicios, y los endpoints de la API que usa la prueba de humo. Los NAR de Parquet 2.12.0 existen en Maven Central.
+ 
+ ## Comprobado en Docker real (26 nov, Windows + Docker Desktop)
+@@ -262,3 +288,11 @@ bash medir-memoria.sh
+ - `streaming`: `smoke/streaming.py`.
+ - `spark-airflow`: `smoke/spark_connect.py` desde el scheduler de Airflow.
+ - `integrador`: medir la memoria con trabajo real (límite 9,5 GB, estimado ~6,5 GB; en reposo, 2,8 GB). Si se pasa, lo primero es bajar el heap de NiFi a 768m o `SPARK_DRIVER_MEMORY` de `spark-lab` a 1g.
++
++### Bloque final
++
++- Construir la imagen del nodo `sdd` (`docker compose --profile sdd build`) en amd64 y en Apple Silicon (arm64): que existe la etiqueta `node:22.23.5-bookworm-slim` y que `opencode-ai` instala su binario en las dos arquitecturas.
++- Ejecutar `smoke/sdd.sh`, sobre todo el paso 3: la instalación de `vss` y `fts` en la imagen no se ha podido probar sin acceso a `extensions.duckdb.org`.
++- Que el volumen `sdd_home` conserva las credenciales de OpenCode y Claude Code tras un `down` y un `up`.
++- Con una carpeta del proyecto en Windows (fuera de WSL2): permisos y velocidad de `workspace/sdd` con el usuario `iabd`.
++- Medir `sdd` con `bash medir-memoria.sh sdd` y completar su fila de la tabla de memoria de `docker-compose.yml`.
+diff --git a/compose/sdd.yml b/compose/sdd.yml
+new file mode 100644
+index 0000000..0886067
+--- /dev/null
++++ b/compose/sdd.yml
+@@ -0,0 +1,70 @@
++# =============================================================================
++# compose/sdd.yml — Nodo de desarrollo guiado por especificaciones (bloque final)
++#
++#   sdd   OpenSpec, OpenCode (y Claude Code, opcional), pytest y DuckDB con vss
++#         y fts. Sin interfaz web: se entra con `docker compose exec sdd bash`.
++#         Puerto 8000 para las aplicaciones que se prueben desde el navegador
++#         (la API del asistente con RAG, api-lara o la aplicación de captura).
++#
++# El agente de código ejecuta comandos, así que trabaja aquí dentro y no en el
++# equipo del alumnado:
++#   - corre como el usuario iabd (uid 1000), sin privilegios;
++#   - solo ve ./workspace (el proyecto, en /workspace/sdd) y su carpeta personal;
++#   - las credenciales de los agentes (~/.config/opencode, ~/.local/share/opencode,
++#     ~/.claude) viven en el volumen sdd_home y sobreviven a un `down`. No se
++#     monta ninguna clave del equipo (~/.ssh, ~/.aws...).
++#
++# Modelos locales: si el alumnado usa Ollama en su equipo, el contenedor lo
++# alcanza en http://host.docker.internal:11434 (extra_hosts lo hace funcionar
++# también en Linux).
++#
++# Para las tareas de Lara que necesiten MongoDB de verdad (no mongomock), se
++# añade el perfil mongodb: docker compose --profile sdd --profile mongodb up -d
++# =============================================================================
++
++x-perfiles-sdd: &perfiles-sdd
++  [sdd]
++
++services:
++
++  sdd:
++    build:
++      context: ./sdd
++      args:
++        NODE_VERSION: ${NODE_VERSION}
++        DUCKDB_VERSION: ${DUCKDB_VERSION}
++        OPENSPEC_VERSION: ${OPENSPEC_VERSION}
++        OPENCODE_VERSION: ${OPENCODE_VERSION}
++        CLAUDE_CLI_VERSION: ${CLAUDE_CLI_VERSION}
++        INSTALAR_CLAUDE_CODE: ${INSTALAR_CLAUDE_CODE}
++    # La etiqueta lleva las versiones de OpenSpec y de los agentes: si cambian
++    # en el .env, Compose vuelve a construir la imagen.
++    image: iabd-de-sdd:openspec${OPENSPEC_VERSION}-opencode${OPENCODE_VERSION}-claude${CLAUDE_CLI_VERSION}
++    container_name: iabd-de-sdd
++    hostname: sdd
++    profiles: *perfiles-sdd
++    environment:
++      OPENSPEC_TELEMETRY: "0"
++      DO_NOT_TRACK: "1"
++      TZ: Europe/Madrid
++    volumes:
++      - ./workspace:/workspace
++      - sdd_home:/home/iabd
++    ports:
++      - "8000:8000"   # aplicaciones del proyecto (FastAPI, Flask...)
++    extra_hosts:
++      - "host.docker.internal:host-gateway"
++    mem_limit: 2g
++    healthcheck:
++      test: ["CMD", "openspec", "--version"]
++      interval: 30s
++      timeout: 10s
++      retries: 3
++    networks: [bigdata]
++
++volumes:
++  sdd_home:
++
++networks:
++  bigdata:
++    name: bigdata
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 288edb1..3800210 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -10,6 +10,7 @@
+ #                            Connect con Debezium y Aiven, Schema Registry opcional
+ #   compose/nifi.yml         NiFi 2.x
+ #   compose/hadoop-hive.yml  HDFS, YARN, Hive Metastore, HiveServer2 y Trino
++#   compose/sdd.yml          nodo sdd: OpenSpec, agentes de código, pytest y DuckDB
+ #
+ # Nada arranca por defecto: todo va detrás de perfiles. Lo habitual es elegir
+ # una RECETA por sesión, que ya arrastra todo lo que necesita:
+@@ -37,13 +38,16 @@
+ #                        polaris, minio, mysql-retail
+ #   spark-airflow        spark + spark-connect + Airflow, sin mongodb   8. Proyecto integrador (tareas Spark
+ #                                                                       del DAG, aparte de integrador)
++#   -- Bloque final. Desarrollo guiado por especificaciones --
++#   sdd                  sdd (OpenSpec, OpenCode, Claude Code, pytest)  1 a 9 (proyecto SDD con RAG y tareas
++#                                                                       de Lara)
+ #
+ #   docker compose --profile fuentes up -d
+ #   docker compose --profile fuentes --profile spark-lab up -d      # se combinan repitiendo --profile
+ #
+ # Perfiles de componente (ajustes finos): minio, lab, mongodb, polaris,
+ # spark-lab, spark-connect, airflow, kafka, kafka-ui, kafka-connect,
+-# schema-registry (opcional, se añade a cdc), nifi, hadoop, hive.
++# schema-registry (opcional, se añade a cdc), nifi, hadoop, hive, sdd.
+ # El perfil all desaparece: el stack entero no cabe en 16 GB.
+ #
+ # Combinaciones que NO se pueden levantar a la vez (mismo puerto del host):
+@@ -77,6 +81,7 @@
+ #   integrador           9,5 GB    ~6,5 GB    2,8 GB (si no cabe: heap de NiFi
+ #                                                    a 768m y driver de Spark a 1g)
+ #   lake                 9,5 GB    ~6 GB      -
++#   sdd                  2,0 GB    ~1 GB      -
+ #
+ # Las rutas de los ficheros incluidos se resuelven desde esta carpeta
+ # (project_directory: .) y sus variables salen de este mismo .env.
+@@ -99,6 +104,8 @@ include:
+     project_directory: .
+   - path: compose/hadoop-hive.yml
+     project_directory: .
++  - path: compose/sdd.yml
++    project_directory: .
+ 
+ networks:
+   bigdata:
+diff --git a/medir-memoria.sh b/medir-memoria.sh
+index dbcd5a0..2470312 100644
+--- a/medir-memoria.sh
++++ b/medir-memoria.sh
+@@ -43,6 +43,7 @@ RECETAS_TODAS=(
+   "nifi"
+   "integrador"
+   "lake"
++  "sdd"
+ )
+ if [ $# -gt 0 ]; then RECETAS=("$@"); else RECETAS=("${RECETAS_TODAS[@]}"); fi
+ 
+diff --git a/sdd/Dockerfile b/sdd/Dockerfile
+new file mode 100644
+index 0000000..972fcba
+--- /dev/null
++++ b/sdd/Dockerfile
+@@ -0,0 +1,72 @@
++# Nodo de desarrollo guiado por especificaciones (bloque final): OpenSpec,
++# agentes de código (OpenCode y, opcionalmente, Claude Code), pytest y DuckDB
++# con las extensiones del RAG (vss y fts). Imagen multiarquitectura.
++#
++# El agente ejecuta comandos: por eso trabaja dentro de este contenedor, como
++# usuario sin privilegios, y solo ve la carpeta workspace montada.
++
++# Node.js de la imagen oficial: OpenSpec necesita Node >= 22.20.
++ARG NODE_VERSION=22.23.5
++FROM node:${NODE_VERSION}-bookworm-slim AS node
++
++FROM python:3.12-slim
++
++# Versiones del stack: llegan del .env a través del compose (build args).
++ARG DUCKDB_VERSION=1.5.6
++ARG OPENSPEC_VERSION=2.3.0
++ARG OPENCODE_VERSION=1.19.6
++ARG CLAUDE_CLI_VERSION=2.1.337
++# Claude Code solo funciona con una cuenta de Anthropic: se puede omitir con
++# INSTALAR_CLAUDE_CODE=false
++ARG INSTALAR_CLAUDE_CODE=true
++
++# Solo el binario de Node y npm: copiar todo /usr/local pisaría el Python de la imagen
++COPY --from=node /usr/local/bin/node /usr/local/bin/node
++COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
++RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
++ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
++ && node -e "const [M,m]=process.versions.node.split('.').map(Number); if (M<22||(M===22&&m<20)) { console.error('Node '+process.version+' < 22.20'); process.exit(1) }" \
++ && node --version && npm --version
++
++# git: OpenSpec y los agentes trabajan sobre repositorios; ripgrep: búsquedas de los agentes
++RUN apt-get update && apt-get install -y --no-install-recommends \
++        git curl ca-certificates ripgrep less procps \
++    && rm -rf /var/lib/apt/lists/*
++
++# OpenSpec y los agentes, con la versión fijada en el .env
++RUN npm install -g "@fission-ai/openspec@${OPENSPEC_VERSION}" "opencode-ai@${OPENCODE_VERSION}" \
++ && if [ "${INSTALAR_CLAUDE_CODE}" = "true" ]; then \
++        npm install -g "@anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}" && claude --version; \
++    fi \
++ && npm cache clean --force \
++ && openspec --version && opencode --version
++
++# Python: pruebas, ingesta del corpus HTML y bibliotecas de las tareas de Lara
++COPY requirements.txt /tmp/requirements.txt
++RUN pip install --no-cache-dir -r /tmp/requirements.txt "duckdb==${DUCKDB_VERSION}" \
++ && python -c "import duckdb; assert duckdb.__version__ == '${DUCKDB_VERSION}', duckdb.__version__"
++
++# Usuario sin privilegios: Claude Code rechaza --dangerously-skip-permissions
++# como root, y así el agente no puede tocar el sistema del contenedor.
++# Las extensiones de DuckDB viven en /opt/duckdb, fuera del volumen de
++# /home/iabd: ~/.duckdb es un enlace a esa carpeta. Así, si se reconstruye la
++# imagen con otra versión de DuckDB, el volumen (que solo se copia de la imagen
++# la primera vez) no se queda con las extensiones antiguas.
++RUN useradd --create-home --uid 1000 --shell /bin/bash iabd \
++ && mkdir -p /opt/duckdb && chown iabd:iabd /opt/duckdb \
++ && ln -s /opt/duckdb /home/iabd/.duckdb && chown -h iabd:iabd /home/iabd/.duckdb
++USER iabd
++
++# Extensiones de DuckDB horneadas en la imagen (no dependen de la red del aula):
++#   vss -> índices HNSW para la búsqueda por similitud del RAG
++#   fts -> búsqueda por palabras clave (BM25) del buscador sin RAG
++RUN python -c "import duckdb; duckdb.sql('INSTALL vss; INSTALL fts;'); print(duckdb.sql(\"SELECT extension_name, installed FROM duckdb_extensions() WHERE extension_name IN ('vss', 'fts')\").fetchall())"
++
++# Sin telemetría desde los equipos del aula
++ENV OPENSPEC_TELEMETRY=0 \
++    DO_NOT_TRACK=1
++
++WORKDIR /workspace/sdd
++
++# El contenedor se queda en marcha y se entra con: docker compose exec sdd bash
++CMD ["sleep", "infinity"]
+diff --git a/sdd/requirements.txt b/sdd/requirements.txt
+new file mode 100644
+index 0000000..472fcec
+--- /dev/null
++++ b/sdd/requirements.txt
+@@ -0,0 +1,20 @@
++# Paquetes del nodo sdd SIN versión del stack.
++# La versión de DuckDB NO va aquí: la fija el .env (DUCKDB_VERSION) y llega como
++# build arg, la misma que en el nodo lab.
++
++# Pruebas: un test por escenario de la spec
++pytest>=9.1
++
++# Ingesta del corpus HTML de los apuntes (MkDocs Material)
++beautifulsoup4>=4.13
++markdownify>=1.2
++requests>=2.32
++
++# Tareas de Lara: aplicación de captura (Flask + MongoDB) e inferencia (FastAPI).
++# httpx lo necesita el TestClient de FastAPI; mongomock sustituye a MongoDB en
++# los tests, para no tocar datos reales.
++flask>=3.1
++fastapi>=0.115
++httpx>=0.28
++pymongo>=4.10
++mongomock>=4.3
+diff --git a/workspace/sdd/.gitkeep b/workspace/sdd/.gitkeep
+new file mode 100644
+index 0000000..e69de29
+diff --git a/workspace/smoke/sdd.sh b/workspace/smoke/sdd.sh
+new file mode 100755
+index 0000000..50aa51a
+--- /dev/null
++++ b/workspace/smoke/sdd.sh
+@@ -0,0 +1,128 @@
++#!/usr/bin/env bash
++# =============================================================================
++# Prueba de humo de la receta sdd (bloque final). Se ejecuta DENTRO del nodo:
++#   docker compose --profile sdd up -d
++#   docker compose exec sdd bash /workspace/smoke/sdd.sh
++#
++# 1) Versiones de Node, OpenSpec, los agentes, Python y pytest.
++# 2) Un ciclo completo de OpenSpec en un proyecto temporal: init, cambio con
++#    sus cuatro artefactos, validación estricta, test con pytest y archivo.
++# 3) DuckDB con las extensiones vss (índice HNSW) y fts (BM25) horneadas.
++# No necesita red ni cuentas de los agentes, y no deja nada en workspace.
++# =============================================================================
++set -euo pipefail
++
++echo "1) Versiones"
++node -e "const [M,m]=process.versions.node.split('.').map(Number); if (M<22||(M===22&&m<20)) process.exit(1)"
++echo "   node     $(node --version)"
++echo "   openspec $(openspec --version)"
++echo "   opencode $(opencode --version)"
++if command -v claude >/dev/null; then echo "   claude   $(claude --version)"; else echo "   claude   (no instalado)"; fi
++echo "   python   $(python --version | cut -d' ' -f2), pytest $(python -m pytest --version | cut -d' ' -f2)"
++
++echo "2) Ciclo de OpenSpec"
++TMP=$(mktemp -d)
++trap 'rm -rf "$TMP"' EXIT
++cd "$TMP"
++git init -q
++openspec init --tools none --language es --no-animation >/dev/null
++openspec new change saludo >/dev/null 2>&1
++C=openspec/changes/saludo
++mkdir -p "$C/specs/saludo"
++cat > "$C/proposal.md" <<'MD'
++# Proposal
++
++## Why
++
++Prueba de humo del nodo sdd.
++
++## What Changes
++
++- Una función que saluda.
++
++## Capabilities
++
++### New Capabilities
++
++- `saludo`: saludar por el nombre.
++
++### Modified Capabilities
++
++Ninguna.
++
++## Impact
++
++Nuevo módulo `saludo.py`.
++MD
++cat > "$C/specs/saludo/spec.md" <<'MD'
++# Spec Delta
++
++## Purpose
++
++Saludar a una persona por su nombre en la prueba de humo del nodo sdd.
++
++## ADDED Requirements
++
++### Requirement: Saludo
++El sistema deberá (SHALL) saludar a la persona por su nombre.
++
++#### Scenario: Saludo a Marina
++- **WHEN** se saluda a Marina
++- **THEN** el saludo es «Hola, Marina»
++MD
++cat > "$C/design.md" <<'MD'
++# Design
++
++## Decisions
++
++- Función `saludar(nombre)` en `saludo.py`.
++MD
++cat > "$C/tasks.md" <<'MD'
++# Tasks
++
++## 1. Implementación
++
++- [x] 1.1 Escribir el test del escenario
++- [x] 1.2 Crear `saludo.py`
++MD
++openspec validate saludo --strict
++cat > test_saludo.py <<'PY'
++from saludo import saludar
++
++
++# Requirement: Saludo
++def test_saludo_a_marina():
++    assert saludar("Marina") == "Hola, Marina"
++PY
++cat > saludo.py <<'PY'
++def saludar(nombre):
++    return f"Hola, {nombre}"
++PY
++python -m pytest -q --no-header -p no:cacheprovider test_saludo.py
++openspec archive saludo --yes >/dev/null
++openspec list --specs | grep -q "saludo.*requirements 1"
++echo "   spec saludo archivada con 1 requisito"
++
++echo "3) DuckDB con vss y fts"
++python - <<'PY'
++import duckdb
++
++con = duckdb.connect()
++con.execute("LOAD vss; LOAD fts;")
++con.execute("CREATE TABLE trozos (id INTEGER, texto VARCHAR, v FLOAT[3])")
++con.execute("""INSERT INTO trozos VALUES
++    (1, 'Iceberg guarda snapshots de cada tabla', [1, 0, 0]),
++    (2, 'Kafka reparte los topics en particiones', [0, 1, 0]),
++    (3, 'dbt transforma los datos con SQL', [0, 0, 1])""")
++con.execute("CREATE INDEX hnsw ON trozos USING HNSW (v)")
++cercano = con.sql("""SELECT id FROM trozos
++                     ORDER BY array_distance(v, [0.9, 0.1, 0]::FLOAT[3]) LIMIT 1""").fetchone()[0]
++assert cercano == 1, cercano
++con.execute("PRAGMA create_fts_index('trozos', 'id', 'texto')")
++encontrado = con.sql("""SELECT id FROM (SELECT id, fts_main_trozos.match_bm25(id, 'particiones') AS s
++                        FROM trozos) WHERE s IS NOT NULL""").fetchone()[0]
++assert encontrado == 2, encontrado
++print(f"   duckdb {duckdb.__version__}: HNSW -> trozo {cercano}, BM25 -> trozo {encontrado}")
++PY
++
++echo "OK: el nodo sdd tiene OpenSpec, los agentes, pytest y DuckDB con vss y fts."
+-- 
+2.43.0
+

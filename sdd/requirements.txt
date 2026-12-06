@@ -1,0 +1,20 @@
+# Paquetes del nodo sdd SIN versión del stack.
+# La versión de DuckDB NO va aquí: la fija el .env (DUCKDB_VERSION) y llega como
+# build arg, la misma que en el nodo lab.
+
+# Pruebas: un test por escenario de la spec
+pytest>=9.1
+
+# Ingesta del corpus HTML de los apuntes (MkDocs Material)
+beautifulsoup4>=4.13
+markdownify>=1.2
+requests>=2.32
+
+# Tareas de Lara: aplicación de captura (Flask + MongoDB) e inferencia (FastAPI).
+# httpx lo necesita el TestClient de FastAPI; mongomock sustituye a MongoDB en
+# los tests, para no tocar datos reales.
+flask>=3.1
+fastapi>=0.115
+httpx>=0.28
+pymongo>=4.10
+mongomock>=4.3
