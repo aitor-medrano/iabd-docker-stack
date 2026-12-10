@@ -1,0 +1,99 @@
+diff --git a/.env b/.env
+index 1296884..3e265e1 100644
+--- a/.env
++++ b/.env
+@@ -7,11 +7,13 @@ TRINO_IMAGE=trinodb/trino:482
+ MYSQL_IMAGE=mysql:8.0
+ 
+ # Object storage (MinIO)
+-# El repositorio open source de MinIO se archivo en abril de 2026: fijamos la
+-# ultima release oficial publicada. Desde RELEASE.2025-05-24 la consola web es
+-# solo un explorador de objetos y la administracion va por el cliente mc.
+-MINIO_IMAGE=minio/minio:RELEASE.2025-09-07T16-13-09Z
+-MC_IMAGE=minio/mc:RELEASE.2025-08-13T08-35-41Z
++# El repositorio open source de MinIO se archivo en abril de 2026 y sus imagenes
++# se borraron de Docker Hub en septiembre de 2026 (Quay exige login). Usamos el
++# fork comunitario pgsty/minio (AGPL-3.0): los mismos binarios minio y mc, el
++# mismo formato en disco y la consola de administracion completa. Imagenes
++# multiarquitectura (amd64 y arm64).
++MINIO_IMAGE=pgsty/minio:RELEASE.2026-08-04T00-00-00Z
++MC_IMAGE=pgsty/mc:RELEASE.2026-12-07T07-00-00Z
+ MINIO_ROOT_USER=minioadmin
+ MINIO_ROOT_PASSWORD=minioadmin123
+ # Usuarios que crea minio-init (contraseña de al menos 8 caracteres)
+diff --git a/compose/base.yml b/compose/base.yml
+index de2f43c..ce1eb1e 100644
+--- a/compose/base.yml
++++ b/compose/base.yml
+@@ -34,8 +34,8 @@ services:
+ 
+   # =========================================================================
+   # MINIO: almacén de objetos compatible con S3 (el lago)
+-  # Imagen fijada: el repositorio open source de MinIO se archivó en abril de
+-  # 2026 y esta es su última release oficial. No se actualiza.
++  # Imagen del fork pgsty/minio: el repositorio de MinIO se archivó en abril de
++  # 2026 y sus imágenes ya no se pueden descargar de Docker Hub (ver .env).
+   # =========================================================================
+   minio:
+     image: ${MINIO_IMAGE}
+@@ -118,7 +118,7 @@ services:
+         }
+         crear_usuario "$$MINIO_LAB_USER" "$$MINIO_LAB_PASSWORD" readwrite
+         crear_usuario "$$MINIO_POLARIS_USER" "$$MINIO_POLARIS_PASSWORD" polaris-warehouse
+-    mem_limit: 128m
++    mem_limit: 256m
+     depends_on:
+       minio:
+         condition: service_healthy
+@@ -169,6 +169,9 @@ services:
+ 
+   # One-shot: carga retail_db (create_db.sql hace DROP TABLE IF EXISTS, así que
+   # se puede repetir) y crea el usuario de aplicación y el de Debezium.
++  # El usuario de aplicación solo modifica filas en retail_db (el origen que
++  # lee Debezium) y tiene todos los privilegios en informes, la base de datos
++  # donde Spark escribe por JDBC (Bloque 2, sesión 5).
+   # Idempotente.
+   retail-init:
+     image: ${MYSQL_IMAGE}
+@@ -186,7 +189,9 @@ services:
+         echo "Creando el usuario ${RETAIL_USER}...";
+         mysql -h mysql-retail -u root -p${MYSQL_ROOT_PASSWORD} -e "
+           CREATE USER IF NOT EXISTS '${RETAIL_USER}'@'%' IDENTIFIED BY '${RETAIL_PASSWORD}';
+-          GRANT SELECT, INSERT, UPDATE, DELETE ON retail_db.* TO '${RETAIL_USER}'@'%';";
++          GRANT SELECT, INSERT, UPDATE, DELETE ON retail_db.* TO '${RETAIL_USER}'@'%';
++          CREATE DATABASE IF NOT EXISTS informes;
++          GRANT ALL PRIVILEGES ON informes.* TO '${RETAIL_USER}'@'%';";
+         echo "Creando el usuario ${DEBEZIUM_USER} (CDC con Debezium)...";
+         mysql -h mysql-retail -u root -p${MYSQL_ROOT_PASSWORD} -e "
+           CREATE USER IF NOT EXISTS '${DEBEZIUM_USER}'@'%' IDENTIFIED BY '${DEBEZIUM_PASSWORD}';
+@@ -236,9 +241,10 @@ services:
+       start_period: 20s
+     networks: [bigdata]
+ 
+-  # One-shot: crea el usuario de aplicación de solo lectura (para dlt y Spark)
+-  # e importa el catálogo con --mode=upsert sobre _id. Idempotente: repetirlo
+-  # restaura los documentos originales sin duplicarlos.
++  # One-shot: crea el usuario de aplicación (para dlt y Spark), de solo lectura
++  # sobre retail_db y con escritura en informes (Bloque 2, sesión 5), e importa
++  # el catálogo con --mode=upsert sobre _id. Idempotente: repetirlo actualiza
++  # los roles del usuario y restaura los documentos originales sin duplicarlos.
+   mongo-init:
+     image: ${MONGO_IMAGE}
+     container_name: iabd-de-mongo-init
+@@ -254,12 +260,13 @@ services:
+       - -c
+       - |
+         set -e
+-        echo "Creando el usuario $$MONGO_USER (read sobre retail_db)...";
++        echo "Creando el usuario $$MONGO_USER (read sobre retail_db, readWrite sobre informes)...";
+         mongosh "$$MONGO_URI" --quiet --norc --eval '
+           const u = process.env.MONGO_USER, p = process.env.MONGO_PASSWORD;
+           const adm = db.getSiblingDB("admin");
+-          if (adm.getUser(u)) { print("El usuario " + u + " ya existía."); }
+-          else { adm.createUser({user: u, pwd: p, roles: [{role: "read", db: "retail_db"}]}); print("Usuario " + u + " creado."); }';
++          const roles = [{role: "read", db: "retail_db"}, {role: "readWrite", db: "informes"}];
++          if (adm.getUser(u)) { adm.updateUser(u, {roles: roles}); print("El usuario " + u + " ya existía: roles actualizados."); }
++          else { adm.createUser({user: u, pwd: p, roles: roles}); print("Usuario " + u + " creado."); }';
+         echo "Importando retail_db.product_catalog...";
+         mongoimport --uri "$$MONGO_URI" --db retail_db --collection product_catalog \
+           --mode upsert --file /sample-data/mongo/product_catalog.json;

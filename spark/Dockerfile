@@ -67,7 +67,7 @@ RUN set -eux; \
 # delta-spark con --no-deps para que no arrastre otro PySpark.
 # pandas < 3: Spark 4.1 está probado con pandas 2.x.
 RUN pip install --no-cache-dir \
-      "jupyterlab>=4.2" "pandas>=2.2,<3" "pyarrow>=17" \
+      "jupyterlab>=4.2" "pandas>=2.2,<3" "matplotlib" "pyarrow>=17" \
       "confluent-kafka==${CONFLUENT_KAFKA_VERSION}" \
  && pip install --no-cache-dir --no-deps "delta-spark==${DELTA_VERSION}"
 
