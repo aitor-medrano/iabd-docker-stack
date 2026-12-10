@@ -1,6 +1,6 @@
 # Stack Docker del curso (IABD)
 
-Un único proyecto Compose (`iabd-de`) dividido en ocho ficheros con `include`. Contiene todos los servicios de los apuntes de IABD (<https://aitor-medrano.github.io/iabd/>), de los tres bloques y del bloque final: fuentes (MySQL, MongoDB), MinIO, el lago clásico (HDFS, YARN, Hive y Trino), nodo `lab` (DuckDB, dlt, dbt, PyIceberg), Airflow 3, Polaris (Iceberg), Spark 4.1, Kafka con Kafka Connect, NiFi 2 y el nodo `sdd` (OpenSpec, agentes de código y pytest) del bloque final.
+Un único proyecto Compose (`iabd-de`) dividido en ocho ficheros con `include`. Contiene todos los servicios de los apuntes de IABD (<https://aitor-medrano.github.io/iabd/>), de los tres bloques y del bloque final: fuentes (MySQL, MongoDB), MinIO (con la imagen de Silo, un fork de MinIO), el lago clásico (HDFS, YARN, Hive y Trino), nodo `lab` (DuckDB, dlt, dbt, PyIceberg), Airflow 3, Polaris (Iceberg), Spark 4.1, Kafka con Kafka Connect, NiFi 2 y el nodo `sdd` (OpenSpec, agentes de código y pytest) del bloque final.
 
 ## Estructura
 
@@ -90,7 +90,7 @@ No se pueden levantar a la vez: `spark-cluster` y `lake` (puerto 8080), y `kafka
 
 | Servicio | Puerto del host | Notas |
 |---|---|---|
-| `minio` | 9000 · 9001 | API S3 · consola. Usuarios: `minioadmin`/`minioadmin123` (administración), `lab`/`labminio123` y `polaris`/`polarisminio123` |
+| `minio` | 9000 · 9001 | API S3 · consola de Silo, con administración de usuarios y políticas. Usuarios: `minioadmin`/`minioadmin123` (administración), `lab`/`labminio123` y `polaris`/`polarisminio123` |
 | `mongodb` | 27017 | `root`/`rootpass`; `iabd`/`iabd` de solo lectura sobre `retail_db` |
 | `polaris` | 8181 · 8182 | API REST · salud |
 | `spark-lab` | 8889 · 4040 | JupyterLab de Spark (el 8888 es del nodo `lab`) · Spark UI |
@@ -154,13 +154,20 @@ bash medir-memoria.sh
 - **`include` con `project_directory: .`**: las rutas (`./sample-data`, `./spark`…) y el `.env` se resuelven desde la raíz, como en el stack anterior. La red `bigdata` se declara igual en cada fichero (Compose lo admite), así que cada uno se puede validar por separado.
 - **Perfiles**: Compose no activa las dependencias a través de `depends_on`, así que cada servicio lista su perfil de componente y todas las recetas en las que participa. Desaparece `all`. MongoDB no entra en `streaming`, `spark-airflow` ni `spark-cluster`, para ahorrar memoria.
 - **Versiones en un solo sitio**: todo está en el `.env` y llega a las imágenes como *build args*. Las etiquetas de las imágenes propias llevan las versiones (`iabd-de-airflow:3.4.0-duckdb1.5.6-spark4.1.1`, `iabd-de-spark:4.1.1-iceberg1.11.0`): si cambias una versión, Compose vuelve a construir la imagen.
-- **Usuarios de MinIO**: `minio-init` crea, además de los buckets, dos usuarios con `mc admin` (la consola ya no administra, pero el servidor sí):
+- **MinIO con la imagen de Silo**: el repositorio *open source* de MinIO se archivó en abril de 2026 y sus imágenes oficiales ya no se pueden descargar de Docker Hub. El servicio `minio` usa `pgsty/silo`, el fork comunitario de pgsty, y `minio-init` usa `pgsty/mc`. Las versiones están en el `.env` (`MINIO_IMAGE` y `MC_IMAGE`).
+  - Silo tiene licencia AGPL-3.0 y publica imágenes para amd64 y arm64. Hasta agosto de 2026 se publicaba como `pgsty/minio`, que queda congelada.
+  - Acepta el mismo `server /data --console-address :9001` y las variables `MINIO_*`, y mantiene el formato en disco de MinIO, así que se puede usar con los volúmenes `minio_data` que ya existen.
+  - Su consola vuelve a tener la administración que MinIO quitó en 2025: usuarios, políticas y claves de acceso.
+  - Por eso conservan el nombre MinIO el servicio, el contenedor, el volumen, las variables, las credenciales (`minioadmin`) y el cliente `mc`. En la imagen de Silo el cliente se llama `mcli`, y `mc` es un enlace a él: lo usan el *healthcheck* y `docker compose exec minio mc ...`.
+  - El nodo `lab` sigue descargando `mc` de las *releases* de `minio/mc` (`duckdb/Dockerfile`).
+  - `minio-init` tiene `mem_limit: 256m`: con 128m, el `mc` del fork se quedaba sin memoria en el primer arranque (Killed, exit 137).
+- **Usuarios de MinIO**: `minio-init` crea, además de los buckets, dos usuarios con `mc admin`. También se pueden ver y gestionar desde la consola, entrando como `minioadmin`:
   - `lab` (política predefinida `readwrite`): todos los buckets, sin administración. Lo usan el nodo `lab` (también el alias `local` de `mc`) y Airflow.
   - `polaris` (política propia `polaris-warehouse`): solo el bucket `warehouse`. Lo usa el servidor Polaris.
   - `minioadmin` queda para administrar, y de momento también para Spark, Kafka Connect, NiFi, Hive y Trino.
   - Desde el `lab`, `mc admin` falla con *Access Denied*. Para administrar desde allí: `mc alias set admin http://minio:9000 minioadmin minioadmin123`.
   - Es idempotente: `mc admin user add` actualiza la contraseña si el usuario existe, `mc admin policy create` sustituye la política, y la asignación solo se hace si `mc admin user info` no la muestra ya (`policy attach` falla si ya está asignada). Sin `grep`, porque la imagen de `mc` (ubi-micro) no lo trae.
-  - Probado solo con un `mc` simulado y `smoke/minio.py` contra un S3 simulado (moto), que no aplica políticas: falta probarlo con MinIO.
+  - Comprobado en Docker real con Silo: `minio-init` crea los buckets, la política y los usuarios, y la consola muestra `lab` y `polaris` con sus políticas.
 - **Polaris**: desde la 1.9.0, el *bootstrap* ya no crea su esquema en Postgres (`polaris_schema`); sin él falla con `no schema has been selected to create in`. Lo crea antes `polaris-db-init` (`CREATE SCHEMA IF NOT EXISTS`), un contenedor de un solo uso y no un script de `docker-entrypoint-initdb.d`, para que también funcione con un volumen `postgres_polaris_data` ya creado. Comprobado con Postgres 16 y el `schema.sql` de Polaris 1.9.0: el error se reproduce sin el esquema y desaparece con él.
 - **Purga de tablas**: Polaris prohíbe por defecto `DROP TABLE ... PURGE` (`purge_table` en PyIceberg) con un 403 `Unable to purge entity`. El servicio `polaris` activa `polaris.features."DROP_WITH_PURGE_ENABLED": "true"` para todo el servidor, con el mismo formato que los docker-compose del repositorio de Polaris 1.9.0. Se hace en el servidor y no en las propiedades del catálogo para que también valga con un catálogo `iabd` ya creado (`init-catalog.sh` no lo modifica si existe). Hay que recrear el contenedor: `docker compose --profile lab --profile polaris up -d polaris`.
 - **PyIceberg y el *credential vending***: PyIceberg 0.12 envía por defecto la cabecera `X-Iceberg-Access-Delegation: vended-credentials`, y Polaris rechaza crear o cargar una tabla (`Credential vending was requested ... but no credentials are available`) porque con `stsUnavailable` no puede emitirlas. `smoke/lakehouse.py` y `iceberg/lago.py` fijan `"header.X-Iceberg-Access-Delegation": "none"` y usan las claves `s3.*` de MinIO, igual que DuckDB con `ACCESS_DELEGATION_MODE 'none'`. No se usa `SKIP_CREDENTIAL_SUBSCOPING_INDIRECTION`: Polaris lo documenta como opción solo para pruebas y entrega al cliente las credenciales del servidor. Comprobado en Docker real: con la propiedad, `smoke/lakehouse.py` crea y escribe la tabla. Spark (cliente Java de Iceberg) no envía la cabecera si no se configura, y Trino tiene `vended-credentials-enabled=false`.
@@ -247,10 +254,13 @@ bash medir-memoria.sh
   - `docker compose config` resuelve `sdd` y `sdd` + `mongodb`.
 - NiFi 2.12.0, en su código fuente: nombres de las variables de la imagen (`SINGLE_USER_CREDENTIALS_*`, `NIFI_WEB_PROXY_HOST`, `NIFI_JVM_HEAP_*`, `NIFI_SENSITIVE_PROPS_KEY`), clases de los procesadores y servicios, y los endpoints de la API que usa la prueba de humo. Los NAR de Parquet 2.12.0 existen en Maven Central.
 
-## Comprobado en Docker real (26 nov, Windows + Docker Desktop)
+## Comprobado en Docker real
+
+Del 26 nov, con Windows y Docker Desktop, salvo que se indique otra fecha.
 
 - `smoke/lakehouse.py` con `lab` + `polaris`, tras los arreglos de `polaris-db-init`, `X-Iceberg-Access-Delegation: none` y `DROP_WITH_PURGE_ENABLED`.
 - `smoke/spark.py` con `spark`: S3A, JDBC paralelo (68 883 pedidos en 4 particiones), MongoDB (1 345 documentos) e Iceberg en Polaris. Después se añadieron al catálogo `lago` `rest.auth.type`, `oauth2-server-uri` y `rest-metrics-reporting-enabled=false` para quitar avisos, y un `coalesce(1)` en la escritura S3A de la prueba: falta repetirla con la imagen reconstruida.
+- 10 dic, Silo (`pgsty/silo:RELEASE.2026-12-07T07-00-00Z`) en lugar de MinIO: arranca sobre un volumen `minio_data` que ya tenía datos, `minio-init` termina bien, `mc admin info local` funciona, `smoke/spark.py` pasa S3A, JDBC y MongoDB, y Spark lee las tablas de `lago`.
 
 ## Pendiente de verificar en Docker real
 
@@ -258,7 +268,7 @@ bash medir-memoria.sh
 
 - Reconstruir las imágenes de `lab` y Airflow con DuckDB 1.5.6, dlt 1.32.0, dbt-core 1.12.7 y dbt-duckdb 1.11.1 (`docker compose --profile elt build`), y ejecutar el DAG `retail_elt` completo. Las dependencias resuelven juntas con uv (Python 3.12, amd64 y arm64), pero no se han ejecutado.
 - `smoke/fuentes.py`, y dlt leyendo de MongoDB desde el `lab`.
-- Usuarios de MinIO: que `minio-init` termina bien dos veces seguidas, `smoke/minio.py` con el usuario de Polaris, y repetir `smoke/lakehouse.py` (Polaris con su usuario) y el DAG `retail_elt` (Airflow con el usuario `lab`).
+- Usuarios de MinIO (con Silo): que `minio-init` termina bien dos veces seguidas con volúmenes nuevos, `smoke/minio.py` con el usuario de Polaris, y repetir `smoke/lakehouse.py` (Polaris con su usuario) y el DAG `retail_elt` (Airflow con el usuario `lab`).
 - `lake`:
   - Que `hdfs-init` termina bien con la espera del modo seguro (`hdfs dfsadmin -safemode wait`).
   - Que `HADOOP_HEAPSIZE_MAX` y los `-Xmx` de Hive se aplican: `docker compose exec namenode ps aux | grep Xmx`.
