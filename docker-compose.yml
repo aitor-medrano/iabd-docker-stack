@@ -21,6 +21,7 @@
 #                                                                       dimensional, dlt y dbt
 #   lake                 Hadoop, Hive, Trino, minio y retail_db         Almacenamiento distribuido y
 #                                                                       motores de consulta
+#   hdfs3                namenode y tres datanodes, sin YARN            Almacenamiento distribuido (actividades)
 #   elt                  lab, minio, Airflow y retail_db                Orquestación con Airflow
 #   -- Bloque 2. Procesamiento distribuido sobre el lakehouse --
 #   lab + polaris        lab, mysql-retail, minio, Polaris              1. Lakehouse con Iceberg
@@ -81,6 +82,7 @@
 #   integrador           9,5 GB    ~6,5 GB    2,8 GB (si no cabe: heap de NiFi
 #                                                    a 768m y driver de Spark a 1g)
 #   lake                 9,5 GB    ~6 GB      -
+#   hdfs3                3,0 GB    -          0,6 GB (27 dic, en Linux)
 #   sdd                  2,0 GB    ~1 GB      -
 #
 # Las rutas de los ficheros incluidos se resuelven desde esta carpeta

@@ -20,7 +20,7 @@ jobs:
       - name: Recetas de Compose
         run: |
           set -e
-          for receta in fuentes "fuentes spark-lab" lake elt "lab polaris" orquestacion \
+          for receta in fuentes "fuentes spark-lab" lake hdfs3 elt "lab polaris" orquestacion \
                         spark spark-cluster kafka kafka-cluster cdc "cdc schema-registry" \
                         nifi streaming integrador spark-airflow sdd "sdd mongodb"; do
             perfiles=""

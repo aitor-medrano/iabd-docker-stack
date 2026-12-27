@@ -51,6 +51,7 @@ iabd-docker-stack/
 | **Bloque 1. Ingeniería de datos** | | |
 | `fuentes` | lab, mysql-retail, mongodb, minio | Formatos, SQL analítico, modelado dimensional, dlt y dbt |
 | `lake` | Hadoop, Hive, Trino, minio, retail_db | Almacenamiento distribuido y motores de consulta |
+| `hdfs3` | namenode y tres datanodes, sin YARN | Almacenamiento distribuido (actividades: caída de un nodo y bloque corrupto) |
 | `elt` | lab, minio, Airflow, retail_db | Orquestación con Airflow |
 | **Bloque 2. Procesamiento distribuido sobre el lakehouse** | | |
 | `lab` + `polaris` | lab, mysql-retail, minio, Polaris | 1. Lakehouse con Iceberg |
@@ -215,6 +216,8 @@ bash medir-memoria.sh
   - Funcionan igual que en el Bloque 1, salvo los cambios de memoria y de salud:
     - Heap: `HADOOP_HEAPSIZE_MAX` en Hadoop, `-Xmx` en `SERVICE_OPTS` en Hive (sustituye al `-Xmx1G` fijo de la imagen) y `trino/etc/jvm.config` en Trino.
     - Todos los servicios de larga duración tienen *healthcheck*.
+    - Un datanode se da por muerto a los 50 s sin latidos, y no a los 10 min 30 s (`dfs.namenode.heartbeat.recheck-interval` en `hdfs-site.xml`). Si ya tenías HDFS en marcha, reinicia el namenode para que lea el cambio: `docker compose restart namenode`.
+  - El perfil `hdfs3` añade `datanode2` y `datanode3`, para ver cómo HDFS sobrevive a la caída de un nodo y repara un bloque corrupto. No forma parte de `lake` porque la replicación sigue siendo 1: un fichero subido con los tres nodos en marcha puede quedar repartido y perder bloques al volver a uno. Los nodos adicionales no publican puertos ni tienen volumen, así que sus bloques se borran con el contenedor. Para quitarlos: `docker compose rm -sf datanode2 datanode3`.
   - El catálogo `iceberg` de Trino contra Polaris es opcional y está en `trino/catalog-opcional/`. Si estuviera en `catalog/`, Trino no arrancaría con `lake` cuando Polaris no está levantado.
 - **MongoDB**: el catálogo de `sample-data/mongo/` se ha regenerado a partir de los CSV de tu `retail_db` y es idéntico byte a byte al entregado antes.
 - **Nodo sdd** (bloque final):
@@ -261,6 +264,7 @@ Del 26 nov, con Windows y Docker Desktop, salvo que se indique otra fecha.
 - `smoke/lakehouse.py` con `lab` + `polaris`, tras los arreglos de `polaris-db-init`, `X-Iceberg-Access-Delegation: none` y `DROP_WITH_PURGE_ENABLED`.
 - `smoke/spark.py` con `spark`: S3A, JDBC paralelo (68 883 pedidos en 4 particiones), MongoDB (1 345 documentos) e Iceberg en Polaris. Después se añadieron al catálogo `lago` `rest.auth.type`, `oauth2-server-uri` y `rest-metrics-reporting-enabled=false` para quitar avisos, y un `coalesce(1)` en la escritura S3A de la prueba: falta repetirla con la imagen reconstruida.
 - 10 dic, Silo (`pgsty/silo:RELEASE.2026-12-07T07-00-00Z`) en lugar de MinIO: arranca sobre un volumen `minio_data` que ya tenía datos, `minio-init` termina bien, `mc admin info local` funciona, `smoke/spark.py` pasa S3A, JDBC y MongoDB, y Spark lee las tablas de `lago`.
+- 27 dic, `hdfs3` (en Linux): los dos nodos se suman a un HDFS ya en marcha, un fichero con replicación 2 se copia al clúster, sobrevive a la parada de `datanode2` (MD5 idéntico) y recupera sus réplicas; al retirar los nodos, lo que había en el `datanode` original sigue completo. `hdfs-init` termina bien, también con datos previos.
 
 ## Pendiente de verificar en Docker real
 

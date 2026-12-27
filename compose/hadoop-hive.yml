@@ -2,6 +2,7 @@
 # compose/hadoop-hive.yml — Lago clásico: HDFS, YARN, Hive Metastore y Trino
 #
 #   namenode / datanode         HDFS (UI 9870 y 9864; RPC 8020)
+#   datanode2 / datanode3       dos nodos más, solo con el perfil hdfs3
 #   resourcemanager/nodemanager YARN (UI 8088 y 8042)
 #   hdfs-init                   one-shot: /user/hive/warehouse y /tmp en HDFS
 #   mysql-metastore             MySQL del catálogo de Hive (3306)
@@ -25,6 +26,13 @@
 # --- Perfiles ----------------------------------------------------------------
 x-perfiles-hadoop: &perfiles-hadoop
   [hadoop, lake]
+# HDFS sin YARN y con tres datanodes (sesión de almacenamiento distribuido). No va
+# en lake: con dfs.replication=1, un fichero subido con los tres nodos en marcha
+# puede quedar repartido y perder bloques al volver a uno solo.
+x-perfiles-hdfs: &perfiles-hdfs
+  [hadoop, lake, hdfs3]
+x-perfiles-hdfs3: &perfiles-hdfs3
+  [hdfs3]
 x-perfiles-hive: &perfiles-hive
   [hive, lake]
 
@@ -61,7 +69,7 @@ services:
     platform: *amd64
     hostname: namenode
     user: root
-    profiles: *perfiles-hadoop
+    profiles: *perfiles-hdfs
     environment: *hadoop-env
     command: ["/bin/bash", "/opt/hadoop/scripts/start-hdfs.sh"]
     volumes:
@@ -89,7 +97,7 @@ services:
     platform: *amd64
     hostname: datanode
     user: root
-    profiles: *perfiles-hadoop
+    profiles: *perfiles-hdfs
     environment: *hadoop-env
     command: ["hdfs", "datanode"]
     volumes:
@@ -100,6 +108,50 @@ services:
       - datanode_data:/opt/hadoop/dfs/data
     ports:
       - "9864:9864"   # DataNode Web UI
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/9864'"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    depends_on:
+      namenode:
+        condition: service_healthy
+    networks: [bigdata]
+
+  # Nodos adicionales del perfil hdfs3. Sin puertos en el host ni volumen: sus
+  # bloques se borran con el contenedor.
+  datanode2:
+    image: ${HADOOP_IMAGE}
+    container_name: iabd-de-datanode2
+    platform: *amd64
+    hostname: datanode2
+    user: root
+    profiles: *perfiles-hdfs3
+    environment: *hadoop-env
+    command: ["hdfs", "datanode"]
+    volumes: *hadoop-config-vols
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/9864'"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    depends_on:
+      namenode:
+        condition: service_healthy
+    networks: [bigdata]
+
+  datanode3:
+    image: ${HADOOP_IMAGE}
+    container_name: iabd-de-datanode3
+    platform: *amd64
+    hostname: datanode3
+    user: root
+    profiles: *perfiles-hdfs3
+    environment: *hadoop-env
+    command: ["hdfs", "datanode"]
+    volumes: *hadoop-config-vols
     mem_limit: 768m
     healthcheck:
       test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/9864'"]
@@ -164,7 +216,7 @@ services:
     container_name: iabd-de-hdfs-init
     platform: *amd64
     user: root
-    profiles: *perfiles-hadoop
+    profiles: *perfiles-hdfs
     environment: *hadoop-env
     volumes: *hadoop-config-vols
     command:

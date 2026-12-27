@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <?xml-stylesheet type="text/xsl" href="configuration.xsl"?>
 <configuration>
-  <!-- Un solo DataNode en este stack docente -->
+  <!-- Un solo DataNode, salvo con el perfil hdfs3 -->
   <property>
     <name>dfs.replication</name>
     <value>1</value>
@@ -39,6 +39,13 @@
   <property>
     <name>dfs.namenode.http-bind-host</name>
     <value>0.0.0.0</value>
+  </property>
+  <!-- Un datanode se da por muerto tras 2 * recheck-interval + 10 latidos de 3 s:
+       50 s aquí, frente a los 10 min 30 s por defecto. Permite ver en clase cómo
+       se recuperan las réplicas al parar un nodo (perfil hdfs3) -->
+  <property>
+    <name>dfs.namenode.heartbeat.recheck-interval</name>
+    <value>10000</value>
   </property>
   <!-- Clave en docker: el NameNode devuelve el hostname del DataNode (no su IP interna),
        de modo que clientes como Trino o Hive lo alcanzan por nombre en la red del compose -->
