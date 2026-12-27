@@ -14,8 +14,13 @@ pymongo>=4.10
 
 # Object storage: SDK y CLI de AWS. Sirven igual contra MinIO y contra S3,
 # y toman el endpoint y las credenciales de las variables AWS_* del compose.
-boto3>=1.35
-awscli>=1.35
+# Van fijadas: el extra filesystem de dlt trae s3fs, que solo admite un botocore
+# concreto. Con versiones abiertas, pip no encuentra una combinacion valida.
+boto3==1.43.117
+awscli==1.46.3
+
+# Fuente Kafka de dlt, y productores y consumidores en Python
+confluent-kafka>=2.13.2,<3
 
 # Entorno de trabajo
 jupyterlab>=4.2

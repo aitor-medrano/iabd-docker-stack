@@ -40,7 +40,7 @@ RUN curl -fsSL \
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt \
       "duckdb==${DUCKDB_VERSION}" \
-      "dlt[duckdb]==${DLT_VERSION}" \
+      "dlt[duckdb,filesystem]==${DLT_VERSION}" \
       "dbt-core==${DBT_CORE_VERSION}" \
       "dbt-duckdb==${DBT_DUCKDB_VERSION}" \
       "pyiceberg[pyarrow,pyiceberg-core]==${PYICEBERG_VERSION}" \

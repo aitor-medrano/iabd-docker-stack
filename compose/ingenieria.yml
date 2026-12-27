@@ -120,6 +120,8 @@ services:
       AWS_SECRET_ACCESS_KEY: ${MINIO_LAB_PASSWORD}
       AWS_ENDPOINT_URL: http://minio:9000
       AWS_DEFAULT_REGION: us-east-1
+      # Kafka: broker único de la receta kafka (como en spark-lab)
+      KAFKA_BOOTSTRAP: kafka:9092
       # Alias 'local' de mc preconfigurado: `mc ls local/` funciona sin `mc alias set`
       MC_HOST_local: http://${MINIO_LAB_USER}:${MINIO_LAB_PASSWORD}@minio:9000
       MYSQL_HOST: mysql-retail
