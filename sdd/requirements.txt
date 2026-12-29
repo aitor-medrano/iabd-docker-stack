@@ -2,6 +2,8 @@
 # La versión de DuckDB NO va aquí: la fija el .env (DUCKDB_VERSION) y llega como
 # build arg, la misma que en el nodo lab.
 
+uv>=0.14
+
 # Pruebas: un test por escenario de la spec, con cobertura de ramas
 # (pytest --cov --cov-branch) como control en la CI
 pytest>=9.1
