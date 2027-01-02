@@ -52,6 +52,10 @@ x-airflow-env: &airflow-env
   AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
   # Busca DAG nuevos cada 30 s (por defecto, 300 s): en clase no queremos esperar.
   AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "30"
+  # Tareas a la vez en toda la instalación. LocalExecutor arranca un proceso por
+  # cada una y no los cierra: con los 32 por defecto, el scheduler acumula
+  # memoria y se para al llegar a su límite (1,5 GB).
+  AIRFLOW__CORE__PARALLELISM: "4"
   # Usuario lab de MinIO (readwrite, sin administración), el mismo que el nodo lab
   AWS_ACCESS_KEY_ID: ${MINIO_LAB_USER}
   AWS_SECRET_ACCESS_KEY: ${MINIO_LAB_PASSWORD}
@@ -77,6 +81,10 @@ x-airflow-env: &airflow-env
   DO_NOT_TRACK: "1"
   RUNTIME__DLTHUB_TELEMETRY: "false"
   DBT_USE_COLORS: "false"
+  # dlt con menos memoria: ficheros de 20.000 filas como máximo, cargados de uno
+  # en uno. Sin las dos, la carga de retail_db puede morir con el código -9.
+  NORMALIZE__DATA_WRITER__FILE_MAX_ITEMS: "20000"
+  LOAD__WORKERS: "1"
 
 # Solo airflow-init construye la imagen; el resto de servicios de Airflow
 # reutilizan la imagen ya construida.
